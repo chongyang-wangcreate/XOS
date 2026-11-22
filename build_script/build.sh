@@ -36,14 +36,20 @@ case $1 in
 
         # 执行 make 命令
         make
+        build_status=$?
 
         # 执行完后，执行 rm_lds.sh
         cd ./arch/arm64 || { echo "Failed to change directory to ../arch/arm64"; exit 1; }
         ./rm_lds.sh || { echo "Failed to execute rm_lds.sh"; exit 1; }
 
+        rm -f "$parent_dir/Makefile"
+        if [ "$build_status" -ne 0 ]; then
+            echo "Build failed with status $build_status."
+            exit "$build_status"
+        fi
+
         # 打印完成信息
         echo "Makefile has been copied to $parent_dir and 'make' has been executed."
-        rm -f "$parent_dir/Makefile" 
         ;;
 
     "clean")
@@ -64,9 +70,15 @@ case $1 in
 
         # 执行 make clean
         make clean
+        build_status=$?
 
   
         rm -f "$parent_dir/Makefile" 
+
+        if [ "$build_status" -ne 0 ]; then
+            echo "Clean failed with status $build_status."
+            exit "$build_status"
+        fi
 
         # 打印完成信息
         echo "'make clean' has been executed and Makefile has been removed from $parent_dir."

@@ -13,6 +13,8 @@ CFLAGS := \
     -march=armv8-a \
     -mtune=cortex-a57 \
     -ffreestanding \
+    -fno-unwind-tables \
+    -fno-asynchronous-unwind-tables \
     -fno-pic \
     -fno-builtin \
     -fno-strict-aliasing \
