@@ -9,6 +9,7 @@
 #define XOS_DTB_MAX_IRQS   8
 #define XOS_DTB_IRQ_CELLS  4
 #define XOS_DTB_MAX_CPUS   8
+#define XOS_DTB_MAX_RANGE_CELLS 32
 
 #define FDT_DEFAULT_ADDR_CELLS 2
 #define FDT_DEFAULT_SIZE_CELLS 2
@@ -84,6 +85,12 @@ typedef struct xos_dtb_node{
     int    level;
     int    enabled;
     int    non_removable;
+    /* Raw CPU-endian cells: interpretation belongs to the bus driver. */
+    uint32 ranges[XOS_DTB_MAX_RANGE_CELLS];
+    uint32 nr_range_cells;
+    uint32 bus_start;
+    uint32 bus_end;
+    int has_bus_range;
 
 }xos_dtb_node_t;
 

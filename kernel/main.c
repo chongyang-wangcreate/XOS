@@ -149,7 +149,9 @@ void start_init(char *array)
 #endif
     
 #ifndef CONFIG_DEV
-     xos_init_deivices(); 
+     if (xos_init_deivices() < 0) {
+         printk(PT_ERROR, "block device initialization failed\n");
+     }
 #endif
 
     init_ext4fs();
@@ -216,7 +218,10 @@ void kernel_init (uint64 dtb_phys)
         printk(PT_ERROR,"xos_zone_set failed\n\r");
         return ;
     }
-    xos_kernel_map();
+    if (xos_kernel_map() < 0) {
+        printk(PT_ERROR, "kernel section mapping failed\n");
+        return;
+    }
     all_phys_linear_map();
     xos_zone_init();
     mem_cache_init();

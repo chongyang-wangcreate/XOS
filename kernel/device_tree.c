@@ -682,6 +682,7 @@ static void parse_node_prop(xos_dtb_node_t *node,const char *name,
                             const uint32 *data ,uint32 len,
                             uint32 parent_addr_cells,uint32 parent_size_cells)
 {
+    uint32 i;
     if(node == 0){
         return;
     }
@@ -695,6 +696,18 @@ static void parse_node_prop(xos_dtb_node_t *node,const char *name,
         }
     }else if(str_eq(name,"non-removable")){
         node->non_removable = 1;
+    }else if(str_eq(name,"ranges")){
+
+        if (len % sizeof(uint32) == 0 && len <= sizeof(node->ranges)) {
+            node->nr_range_cells = len / sizeof(uint32);
+            for (i = 0; i < node->nr_range_cells; i++) {
+                node->ranges[i] = fdt32_to_cpu(data[i]);
+            }
+        }
+    }else if(str_eq(name,"bus-range") && len == 2 * sizeof(uint32)){
+        node->bus_start = fdt32_to_cpu(data[0]);
+        node->bus_end = fdt32_to_cpu(data[1]);
+        node->has_bus_range = 1;
     }else if(str_eq(name,"#address-cells") && len >= sizeof(uint32)){
         node->address_cells = fdt32_to_cpu(data[0]);
     }else if(str_eq(name,"#size-cells") && len >= sizeof(uint32)){

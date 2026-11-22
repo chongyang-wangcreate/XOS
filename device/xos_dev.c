@@ -38,6 +38,8 @@
 #include "xos_bus.h"
 #include "xos_partition.h"
 #include "xos_ramdisk.h"
+#include "xos_sd.h"
+#include "xos_sdhci_pci.h"
 
 
 extern int console_init();
@@ -154,12 +156,25 @@ int init_block_dev()
         printk(PT_ERROR, "ramdisk init failed (ret=%d)\n", ret);
         return ret;
     }
+    /* 主控驱动须先注册；无匹配的 SD 节点时不创建块设备。 */
+    ret = xos_sd_init();
+    if (ret < 0) {
+        printk(PT_ERROR, "sd init failed (ret=%d)\n", ret);
+        return ret;
+    }
+    ret = xos_sdhci_pci_init();
+    if (ret < 0) {
+        printk(PT_ERROR, "sdhci-pci init failed (ret=%d)\n", ret);
+        return ret;
+    }
     return 0;
 }
 
 int xos_init_deivices()
 {
+    int ret;
+
     init_char_dev();
-    init_block_dev();
-    return 0;
+    ret = init_block_dev();
+    return ret;
 }

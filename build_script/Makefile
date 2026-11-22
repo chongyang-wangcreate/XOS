@@ -125,6 +125,9 @@ DRIV_OBJ = \
     drivers/console/console.o \
     drivers/block/xos_partition.o \
     drivers/block/xos_ramdisk.o \
+    drivers/block/xos_sd.o \
+    drivers/block/xos_sd_dt.o \
+    drivers/block/xos_sdhci_pci.o \
     drivers/block/xos_block_io.o
 
 MM_OBJ = \
