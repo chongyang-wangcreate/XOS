@@ -1,15 +1,21 @@
-QEMU = qemu-system-arm
-.DEFAULT_GOAL := kernel.elf
-CROSSCOMPILE := aarch64-linux-gnu-
-#CROSSCOMPILE := aarch64-none-elf-
-# CROSSCOMPILE := arm-linux-gnueabi-
+PLATFORM ?= qemu-virt
+OUT := output
+QEMU ?= qemu-system-aarch64
+DTC ?= dtc
+SMP_CPUS ?= 4
+QEMU_RAM_MB ?= 1024
+
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+CROSS_COMPILE ?= aarch64-linux-gnu-
+CROSSCOMPILE ?= $(CROSS_COMPILE)
 CC = $(CROSSCOMPILE)gcc
 AS = $(CROSSCOMPILE)as
 LD = $(CROSSCOMPILE)ld
 OBJCOPY = $(CROSSCOMPILE)objcopy
 OBJDUMP = $(CROSSCOMPILE)objdump
 
-#CFLAGS += -march=armv8-a -mtune=cortex-a57 -fno-pic -static -fno-builtin -fno-strict-aliasing -Wall -Werror -I. -g 
 CFLAGS := \
     -march=armv8-a \
     -mtune=cortex-a57 \
@@ -31,69 +37,29 @@ CFLAGS := \
     -I./fs \
     -I./usr/libc/include/ \
     -I./usr \
-    -MMD -MP \
-   # -nostdinc
-LDFLAGS = -L. -L/mm -L./kernel/init -L./kernel -L./arch/arm64
+    -MMD -MP
 
-ASFLAGS = -march=armv8-a
+LDFLAGS = -L. -L/mm -L./kernel/init -L./kernel -L./arch/arm64
+ASFLAGS = -march=armv8-a -I. -Iinclude -MMD -MP
 EXTRA_CFLAGS ?=
 CFLAGS += $(EXTRA_CFLAGS)
 
 LIBGCC = $(shell $(CC) -print-libgcc-file-name)
 
-# host compiler
-HOSTCC_preferred = gcc
-define get_hostcc
-    $(if $(shell which $(HOSTCC_preferred)),$(HOSTCC_preferred),"cc")
-endef
-HOSTCC := $(call get_hostcc)
-
-# general rules
 quiet-command = $(if $(V),$1,$(if $(2),@echo $2 && $1, @$1))
 
 LINK_BIN = $(call quiet-command,$(LD) $(LDFLAGS) \
     -T $(1) -o $(2) $(3) $(LIBS) -b binary $(4), "  LINK     $(TARGET_DIR)$@")
 
-LINK_INIT = $(call quiet-command,$(LD) $(LDFLAGS) \
-    $(1) -o $@.out $<, "  LINK     $(TARGET_DIR)$@")
-OBJCOPY_INIT = $(call quiet-command,$(OBJCOPY) \
-    -S -O binary --prefix-symbols="_binary_$@" $@.out $@, "  OBJCOPY  $(TARGET_DIR)$@")
-BUILD_DIRS = \
-    output \
-    output/device \
-    output/lib \
-    output/mm \
-    output/init \
-    output/kernel/syscall \
-    output/arch/arm64 \
-    output/usr \
-    output/usr/libc \
-    output/fs \
-    output/fs/sysfs \
-    output/fs/tmpfs \
-    output/fs/ext4 \
-    output/drivers \
-    output/drivers/console \
-    output/drivers/base\
-    output/drivers/block
-
-
-create_build_dirs = $(foreach dir,$(BUILD_DIRS),$(shell mkdir -p $(dir)))
-
-build-directory += $(call create_build_dirs)
-
-output/%.o: %.c
-	$(call build-directory )
+$(OUT)/%.o: %.c Makefile
+	@mkdir -p $(@D)
 	$(call quiet-command,$(CC) $(CFLAGS) \
 		-c -o $@ $<,"  CC       $(TARGET_DIR)$@")
 
-AS_WITH = $(call quiet-command,$(CC) $(ASFLAGS) \
-        $(1) -c -o $@ $<,"  AS       $(TARGET_DIR)$@")
-
-output/%.o: %.S
-	$(call build-directory)
-	$(call AS_WITH, )
-
+$(OUT)/%.o: %.S Makefile
+	@mkdir -p $(@D)
+	$(call quiet-command,$(CC) $(ASFLAGS) \
+		-c -o $@ $<,"  AS       $(TARGET_DIR)$@")
 
 LIBS = $(LIBGCC)
 
@@ -105,14 +71,14 @@ ARM64_OBJS = \
     arch/arm64/exce.o\
     arch/arm64/boot_mem.o\
     arch/arm64/psci.o\
-	arch/arm64/gic-v3.o
+    arch/arm64/gic-v3.o
 
 LIB_OBJS = \
     lib/string.o \
     lib/uaccess.o
 
 TOBJS = \
-    init/init.o\
+    init/init.o
 
 DEV_OBJ = \
     device/uart.o \
@@ -191,9 +157,6 @@ FS_OBJ = \
     fs/sysfs/sys_chdir.o \
     fs/sysfs/sys_exec.o
 
-FS_TMP_OBJ = \
-    fs/xos_file.o
-
 USER_OBJ = \
     usr/stdlib.o \
     usr/usys.o \
@@ -212,7 +175,6 @@ USER_OBJ = \
     usr/libc/readdir.o\
     usr/ls.o\
     usr/usr_printf.o
-        #usr/printf.o
 
 OBJS += $(MM_OBJ)
 OBJS += $(LIB_OBJS)
@@ -221,23 +183,42 @@ OBJS += $(DEV_OBJ)
 OBJS += $(KERNEL_OBJ)
 OBJS += $(ARM64_OBJS)
 OBJS += $(FS_OBJ)
-#OBJS += $(FS_TMP_OBJ)
 OBJS += $(USER_OBJ)
 OBJS += $(DRIV_OBJ)
 
-KERN_OBJS = $(OBJS) 
-DEPS = $(addprefix output/,$(OBJS:.o=.d))
+KERN_OBJS = $(OBJS)
+DEPS = $(addprefix $(OUT)/,$(OBJS:.o=.d))
 -include $(DEPS)
 
-kernel.elf: $(addprefix output/,$(KERN_OBJS)) ./arch/arm64/kernel_lds.ld 
-	$(call LINK_BIN, ./arch/arm64/kernel_lds.ld, kernel.elf, \
-		$(addprefix output/,$(KERN_OBJS)), \
+all: kernel.elf
+
+kernel.elf: $(addprefix $(OUT)/,$(KERN_OBJS)) arch/arm64/kernel_lds.ld
+	$(call LINK_BIN, arch/arm64/kernel_lds.ld, kernel.elf, \
+		$(addprefix $(OUT)/,$(KERN_OBJS)), \
 	    )
 	$(OBJDUMP) -S kernel.elf > kernel.asm
 	$(OBJDUMP) -t kernel.elf | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > kernel.sym
 
-clean: 
-	rm -rf output
-	rm -f *.o *.d *.asm *.sym 
-	rm -f kernel.asm
-	rm -f kernel.elf
+$(OUT)/qemu.dtb: qemu.dts
+	@mkdir -p $(@D)
+	$(DTC) -I dts -O dtb -o $@ $<
+
+run: kernel.elf $(OUT)/qemu.dtb
+	$(QEMU) -machine virt,gic-version=3 \
+		-smp $(SMP_CPUS) -cpu cortex-a57 -m $(QEMU_RAM_MB) -nographic \
+		-dtb $(OUT)/qemu.dtb \
+		-device loader,file=$(OUT)/qemu.dtb,addr=0x58000000,force-raw=on \
+		-kernel kernel.elf
+
+debug: kernel.elf $(OUT)/qemu.dtb
+	$(QEMU) -machine virt,gic-version=3 \
+		-smp $(SMP_CPUS) -cpu cortex-a57 -m $(QEMU_RAM_MB) -nographic \
+		-dtb $(OUT)/qemu.dtb \
+		-device loader,file=$(OUT)/qemu.dtb,addr=0x58000000,force-raw=on \
+		-kernel kernel.elf -s -S
+
+clean:
+	rm -rf $(OUT)
+	rm -f kernel.elf kernel.asm kernel.sym
+
+.PHONY: all run debug clean

@@ -222,13 +222,23 @@ typedef struct xos_inode_ops{
 typedef int (*filldir_t)(void *, const char *, int, long, uint64_t, unsigned int);
 
 
+struct iovec;
+struct xos_poll_table;
+struct kstat;
+
 typedef struct xos_file_ops{
     int (*open) (struct xos_inode *, struct file *);
     int (*release) (struct xos_inode *, struct file *);
-    long (*read) (struct file *, char  *, size_t, long *);
-    long (*write) (struct file *, const char  *, size_t, long *);
+    long (*read) (struct file *, char *, size_t, long *);
+    long (*read_kernel) (struct file *, char *, size_t, long *);
+    long (*write) (struct file *, const char *, size_t, long *);
+    long (*readv)(struct file *, const struct iovec *, int, size_t);
+    long (*writev)(struct file *, const struct iovec *, int, size_t);
     int (*readdir) (struct file *, void *, filldir_t);
     loff_t (*llseek)(struct file *, loff_t , int);
+    int (*getattr)(struct file *, struct kstat *);
+    int (*poll)(struct file *, struct xos_poll_table *);
+    int (*fcntl)(struct file *, int, unsigned long);
 }xfile_ops_t;
 
 /*
@@ -289,6 +299,7 @@ typedef struct xos_inode{
     u32 uid;
     u32 gid;
     u32 link_cnt;
+    u32 unlinked;
     u32 devno; /*如果是设备文件的话需要设备号*/
     xcdev_t *chardev;/*如果inode 属于字符设备文件，还需要定义一个字符设备描述符关联,设备文件相关联*/
     /*如果inode 描述块设备还需定义块设备描述符想关联*/
@@ -340,6 +351,7 @@ typedef struct files_set{
     */
     xos_file_t *file_set[MAX_FILE_NR];
     char fd_set[MAX_FILE_NR/8];
+    uint8 close_on_exec[MAX_FILE_NR/8];
 
 }files_set_t;
 

@@ -43,10 +43,10 @@ brew install qemu
 
 2. Build XOS
 
-Once you have QEMU installed, you can compile the XOS kernel using the provided build script.
+Install `gcc-aarch64-linux-gnu`, `binutils-aarch64-linux-gnu`, `device-tree-compiler`, `make`, and QEMU. Build from the repository root; no copied Makefile or build script is needed.
 
 bash
-./build.sh make
+make -j4
 
 This will compile the source code and generate the necessary files to run XOS.
 3. Run XOS
@@ -54,7 +54,7 @@ This will compile the source code and generate the necessary files to run XOS.
 After the build process completes successfully, you can run the operating system using QEMU with the following command:
 
 bash
-./run.sh run
+make run
 
 This will start QEMU and launch XOS in the ARM64 emulation environment.
 

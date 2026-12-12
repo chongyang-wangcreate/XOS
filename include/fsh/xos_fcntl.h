@@ -186,6 +186,7 @@ struct f_owner_ex {
 #define LOCK_RW		192	/* which allows concurrent read & write ops */
 
 #define F_LINUX_SPECIFIC_BASE	1024
+#define F_DUPFD_CLOEXEC          (F_LINUX_SPECIFIC_BASE + 6)
 
 #ifndef HAVE_ARCH_STRUCT_FLOCK
 #ifndef __ARCH_FLOCK_PAD

@@ -160,7 +160,9 @@ int xos_ext4_parse_superblock(struct xos_block_device *bdev,
     block_count_hi = xos_ext4_get_le32(sb + 336);
     free_blocks_hi = xos_ext4_get_le32(sb + 344);
     /* The 64bit incompat feature is not supported by this reader. */
-    if (block_count_hi != 0 || free_blocks_hi != 0) return -EINVAL;
+    if (block_count_hi != 0 || free_blocks_hi != 0){
+        return -EINVAL;
+    }
     sbi->block_count = (uint64)block_count_lo |
                        ((uint64)block_count_hi << 32);
     sbi->free_block_count = (uint64)free_blocks_lo |
@@ -175,8 +177,9 @@ int xos_ext4_parse_superblock(struct xos_block_device *bdev,
 
     group_blocks = sbi->block_count - sbi->first_data_block;
     if (group_blocks / sbi->blocks_per_group +
-        (group_blocks % sbi->blocks_per_group != 0) > ~(uint32)0)
+        (group_blocks % sbi->blocks_per_group != 0) > ~(uint32)0){
         return -EOVERFLOW;
+    }
     sbi->group_count = (uint32)(group_blocks / sbi->blocks_per_group +
                        (group_blocks % sbi->blocks_per_group != 0));
     if ((uint64)sbi->group_count * sbi->inodes_per_group < sbi->inode_count){
@@ -375,9 +378,13 @@ static int xos_ext4_extent_map_node(const xos_ext4_sb_info_t *sbi,
     int ret;
 
     raw = xos_kmalloc(sbi->block_size);
-    if (raw == NULL) return -ENOMEM;
+    if (raw == NULL){
+        return -ENOMEM;
+    }
     ret = xos_ext4_read_block(sbi, block_no, raw);
-    if (ret < 0) goto out;
+    if (ret < 0){
+        goto out;
+    }
     if (xos_ext4_get_le16(raw) != XOS_EXT4_EXTENT_MAGIC) {
         ret = -EINVAL;
         goto out;
@@ -472,12 +479,16 @@ static int xos_ext4_map_indirect(const xos_ext4_sb_info_t *sbi,
         if (block_no == 0) { ret = -ENOENT; goto out; }
         if (block_no >= sbi->block_count) { ret = -EINVAL; goto out; }
         ret = xos_ext4_read_block(sbi, block_no, raw);
-        if (ret < 0) goto out;
+        if (ret < 0){
+            goto out;
+        }
         next = xos_ext4_get_le32(raw + (index / divisor) * 4U);
         index %= divisor;
         block_no = next;
         depth--;
-        if (depth != 0) divisor /= pointers;
+        if (depth != 0){
+            divisor /= pointers;
+        }
     }
     if (block_no == 0) {
         ret = -ENOENT;
@@ -514,8 +525,12 @@ int xos_ext4_map_file_block(const xos_ext4_sb_info_t *sbi,
         uint64 span = pointers;
         if (index < 12U) {
             uint32 physical = inode->block[index];
-            if (physical == 0) return -ENOENT;
-            if (physical >= sbi->block_count) return -EINVAL;
+            if (physical == 0){
+                return -ENOENT;
+            }
+            if (physical >= sbi->block_count){
+                return -EINVAL;
+            }
             *disk_block = physical;
             return 0;
         }
@@ -614,7 +629,9 @@ int xos_ext4_read_inode_data(const xos_ext4_sb_info_t *sbi,
         return 0;
     } 
     block = xos_kmalloc(sbi->block_size);
-    if (block == NULL) return -ENOMEM;
+    if (block == NULL){
+        return -ENOMEM;
+    }
     while (done < length) {
         uint64 absolute = offset + done;
         uint32 file_block = (uint32)(absolute / sbi->block_size);
@@ -657,26 +674,38 @@ static int xos_ext4_write_inode_data_partial(xos_ext4_sb_info_t *sbi,
     int ret;
 
     *written = 0;
-    if (!sbi || !inode || !buffer || !S_ISREG(inode->mode))
+    if (!sbi || !inode || !buffer || !S_ISREG(inode->mode)){
         return -EINVAL;
+    }
     if (!sbi->writable || !sbi->bdev ||
-        (sbi->bdev->flags & XOS_BLOCKDEV_READ_ONLY)) return -EROFS;
-    if (sbi->block_size < 1024U || sbi->block_size > 4096U) return -EINVAL;
-    if (offset > inode->size || (uint64)length > inode->size - offset)
+        (sbi->bdev->flags & XOS_BLOCKDEV_READ_ONLY)){
+        return -EROFS;
+    }
+    if (sbi->block_size < 1024U || sbi->block_size > 4096U){
+        return -EINVAL;
+    }
+    if (offset > inode->size || (uint64)length > inode->size - offset){
         return -EFBIG;
-    if (!length) return 0;
+    }
+    if (!length){
+        return 0;
+    }
 
     mutext_lock(&sbi->write_lock);
     /* Validate the entire range before modifying any block. Holes and
      * uninitialized extents require allocation/conversion, not supported. */
     for (uint64 pos = offset; pos < offset + length; ) {
         uint32 chunk = sbi->block_size - (uint32)(pos % sbi->block_size);
-        if (chunk > offset + length - pos) chunk = offset + length - pos;
+        if (chunk > offset + length - pos){
+            chunk = offset + length - pos;
+        }
         ret = xos_ext4_map_file_block(sbi, inode,
                                       (uint32)(pos / sbi->block_size),
                                       &disk_block);
         if (ret < 0) {
-            if (ret == -ENOENT) ret = -EOPNOTSUPP;
+            if (ret == -ENOENT){
+                ret = -EOPNOTSUPP;
+            }
             goto unlock;
         }
         pos += chunk;
@@ -687,14 +716,20 @@ static int xos_ext4_write_inode_data_partial(xos_ext4_sb_info_t *sbi,
         uint64 pos = offset + done;
         uint32 skip = (uint32)(pos % sbi->block_size);
         uint32 chunk = sbi->block_size - skip;
-        if (chunk > length - done) chunk = length - done;
+        if (chunk > length - done){
+            chunk = length - done;
+        }
         ret = xos_ext4_map_file_block(sbi, inode,
                                       (uint32)(pos / sbi->block_size),
                                       &disk_block);
-        if (ret < 0) goto partial_failure;
+        if (ret < 0){
+            goto partial_failure;
+        }
         if (skip || chunk != sbi->block_size) {
             ret = xos_ext4_read_block(sbi, disk_block, block);
-            if (ret < 0) goto partial_failure;
+            if (ret < 0){
+                goto partial_failure;
+            }
             memcpy(block + skip, src + done, chunk);
         } else {
             memcpy(block, src + done, chunk);
@@ -702,7 +737,9 @@ static int xos_ext4_write_inode_data_partial(xos_ext4_sb_info_t *sbi,
         ret = xos_blockdev_write(sbi->bdev,
                                  disk_block * (uint64)sbi->block_size,
                                  block, sbi->block_size);
-        if (ret < 0) goto partial_failure;
+        if (ret < 0){
+            goto partial_failure;
+        }
         done += chunk;
     }
     ret = xos_blockdev_flush(sbi->bdev);
@@ -710,14 +747,17 @@ static int xos_ext4_write_inode_data_partial(xos_ext4_sb_info_t *sbi,
 partial_failure:
     /* Keep the completed prefix visible to the caller only after flushing. */
     if (done != 0) {
-        if (xos_blockdev_flush(sbi->bdev) < 0)
+        if (xos_blockdev_flush(sbi->bdev) < 0){
             ret = -EIO;
-        else
+        }
+        else{
             *written = done;
+        }
     }
 free_block:
-    if (ret == 0)
+    if (ret == 0){
         *written = done;
+    }
     xos_kfree(block);
 unlock:
     mutext_unlock(&sbi->write_lock);
@@ -786,12 +826,24 @@ static uint32 xos_ext4_dirent_type(uint8 type, uint16 mode)
     case XOS_EXT4_FT_FIFO: return DT_FIFO;
     case XOS_EXT4_FT_SOCK: return DT_SOCK;
     default:
-        if (S_ISDIR(mode)) return DT_DIR;
-        if (S_ISREG(mode)) return DT_REG;
-        if (S_ISLNK(mode)) return DT_LNK;
-        if (S_ISCHR(mode)) return DT_CHR;
-        if (S_ISBLK(mode)) return DT_BLK;
-        if (S_ISFIFO(mode)) return DT_FIFO;
+        if (S_ISDIR(mode)){
+            return DT_DIR;
+        }
+        if (S_ISREG(mode)){
+            return DT_REG;
+        }
+        if (S_ISLNK(mode)){
+            return DT_LNK;
+        }
+        if (S_ISCHR(mode)){
+            return DT_CHR;
+        }
+        if (S_ISBLK(mode)){
+            return DT_BLK;
+        }
+        if (S_ISFIFO(mode)){
+            return DT_FIFO;
+        }
         return DT_UNKNOWN;
     }
 }
@@ -803,10 +855,13 @@ static int xos_ext4_alloc_inode(xsuperblock *super, uint32 inode_no,
     xinode *node;
     xos_ext4_inode_private_t *private_data;
 
-    if (S_ISREG(disk->mode) && disk->size_high != 0)
+    if (S_ISREG(disk->mode) && disk->size_high != 0){
         return -EFBIG;
+    }
     node = alloc_cache_xinode();
-    if (node == NULL) return -ENOMEM;
+    if (node == NULL){
+        return -ENOMEM;
+    }
     memset(node, 0, sizeof(*node));
     private_data = xos_kmalloc(sizeof(*private_data));
     if (private_data == NULL) {
@@ -845,21 +900,29 @@ static int xos_ext4_lookup_inode(xinode *parent_node,
 
     if (private_data == NULL || name == NULL || name_len == 0 ||
         name_len >= XOS_DENTRY_NAME_MAX ||
-        !S_ISDIR(parent_node->node_mode)) return -EINVAL;
+        !S_ISDIR(parent_node->node_mode)){
+        return -EINVAL;
+    }
     block = xos_kmalloc(private_data->sbi->block_size);
-    if (block == NULL) return -ENOMEM;
+    if (block == NULL){
+        return -ENOMEM;
+    }
     while (offset < size) {
         uint32 block_offset = offset % private_data->sbi->block_size;
         uint32 block_left = private_data->sbi->block_size - block_offset;
         uint32 read_len = block_left;
         uint32 pos = 0;
-        if (read_len > size - offset) read_len = size - offset;
+        if (read_len > size - offset){
+            read_len = size - offset;
+        }
         memset(block, 0, private_data->sbi->block_size);
         ret = xos_ext4_read_inode_data(private_data->sbi,
                                        &private_data->disk_inode,
                                        offset - block_offset, block,
                                        read_len);
-        if (ret < 0) goto out;
+        if (ret < 0){
+            goto out;
+        }
         while (pos + 8 <= read_len) {
             uint8 *entry = block + pos;
             uint16 rec_len;
@@ -909,20 +972,30 @@ static xdentry *xos_ext4_lookup(xinode *parent_node, xdentry *parent_dentry,
     int ret;
 
     if (parent_node == NULL || parent_dentry == NULL || lookup_path == NULL ||
-        lookup_path->cur_path.path_name == NULL) return NULL;
+        lookup_path->cur_path.path_name == NULL){
+        return NULL;
+    }
     name = &lookup_path->cur_path;
     ret = xos_ext4_lookup_inode(parent_node,
                                 (const char *)name->path_name, name->len,
                                 &inode_no);
-    if (ret < 0) return NULL;
+    if (ret < 0){
+        return NULL;
+    }
     ret = xos_ext4_read_inode(((xos_ext4_inode_private_t *)parent_node->private_data)->sbi,
                               inode_no, &disk_inode);
-    if (ret < 0) return NULL;
+    if (ret < 0){
+        return NULL;
+    }
     child_dentry = find_in_pdentry(parent_dentry, name);
-    if (child_dentry != NULL) return child_dentry;
+    if (child_dentry != NULL){
+        return child_dentry;
+    }
     ret = xos_ext4_alloc_inode(parent_node->p_super, inode_no, &disk_inode,
                                &child_inode);
-    if (ret < 0) return NULL;
+    if (ret < 0){
+        return NULL;
+    }
     child_dentry = xdentry_cache_alloc_init(parent_dentry, name);
     if (child_dentry == NULL) {
         xos_kfree(child_inode->private_data);
@@ -936,12 +1009,20 @@ static xdentry *xos_ext4_lookup(xinode *parent_node, xdentry *parent_dentry,
 
 static int xos_ext4_open(xinode *node, struct file *filp)
 {
-    if (node == NULL || filp == NULL) return -EINVAL;
+    if (node == NULL || filp == NULL){
+        return -EINVAL;
+    }
     if ((filp->f_flags & O_ACCMODE) != O_RDONLY &&
-        IS_RDONLY(node)) return -EROFS;
-    if (filp->f_flags & O_TRUNC) return -EOPNOTSUPP;
+        IS_RDONLY(node)){
+        return -EROFS;
+    }
+    if (filp->f_flags & O_TRUNC){
+        return -EOPNOTSUPP;
+    }
     if ((filp->f_flags & O_ACCMODE) != O_RDONLY &&
-        !S_ISREG(node->node_mode)) return -EISDIR;
+        !S_ISREG(node->node_mode)){
+        return -EISDIR;
+    }
     filp->private_data = node;
     return 0;
 }
@@ -949,7 +1030,9 @@ static int xos_ext4_open(xinode *node, struct file *filp)
 static int xos_ext4_release(xinode *node, struct file *filp)
 {
     (void)node;
-    if (filp != NULL) filp->private_data = NULL;
+    if (filp != NULL){
+        filp->private_data = NULL;
+    }
     return 0;
 }
 
@@ -962,23 +1045,38 @@ static long xos_ext4_read(struct file *filp, char *buffer, size_t count,
     int ret;
 
     if (filp == NULL || filp->f_dentry == NULL || buffer == NULL ||
-        ppos == NULL || *ppos < 0) return -EINVAL;
+        ppos == NULL || *ppos < 0){
+        return -EINVAL;
+    }
     node = filp->f_dentry->file_node;
-    if (node == NULL || !S_ISREG(node->node_mode)) return -EISDIR;
-    if ((uint64)*ppos >= node->file_size) return 0;
+    if (node == NULL || !S_ISREG(node->node_mode)){
+        return -EISDIR;
+    }
+    if ((uint64)*ppos >= node->file_size){
+        return 0;
+    }
     available = node->file_size - (uint32)*ppos;
-    if (count > available) count = available;
+    if (count > available){
+        count = available;
+    }
     private_data = node->private_data;
-    if (private_data == NULL) return -EIO;
+    if (private_data == NULL){
+        return -EIO;
+    }
     ret = xos_ext4_read_inode_data(private_data->sbi,
                                    &private_data->disk_inode,
                                    (uint64)*ppos, buffer, (uint32)count);
-    if (ret < 0) return ret;
+    if (ret < 0){
+        return ret;
+    }
     *ppos += count;
-    filp->f_pos = *ppos;
     return (long)count;
 }
 
+/*
+    当前仅支持已有普通文件范围内的覆盖写，不负责扩展文件或分配新块。
+    底层写入可返回部分完成量，文件偏移只按已确认写入的字节数推进。
+*/
 static long xos_ext4_write(struct file *filp, const char *buffer, size_t count,
                             long *ppos)
 {
@@ -987,40 +1085,38 @@ static long xos_ext4_write(struct file *filp, const char *buffer, size_t count,
     uint32 written;
     int ret;
 
-    if (!filp || !filp->f_dentry || !buffer || !ppos || *ppos < 0)
+    if (!filp || !filp->f_dentry || !buffer || !ppos || *ppos < 0){
         return -EINVAL;
+    }
     node = filp->f_dentry->file_node;
-    if (!node || !S_ISREG(node->node_mode)) return -EISDIR;
-    if (IS_RDONLY(node)) return -EROFS;
+    if (!node || !S_ISREG(node->node_mode)){
+        return -EISDIR;
+    }
+    if (IS_RDONLY(node)){
+        return -EROFS;
+    }
     if (count > node->file_size || (uint64)*ppos > node->file_size ||
-        count > node->file_size - (uint64)*ppos) return -EFBIG;
+        count > node->file_size - (uint64)*ppos){
+        return -EFBIG;
+    }
     private_data = node->private_data;
-    if (!private_data) return -EIO;
+    if (!private_data){
+        return -EIO;
+    }
     ret = xos_ext4_write_inode_data_partial(private_data->sbi,
                                              &private_data->disk_inode,
                                              (uint64)*ppos, buffer,
                                              (uint32)count, &written);
-    if (ret < 0 && written == 0) return ret;
+    if (ret < 0 && written == 0){
+        return ret;
+    }
     *ppos += written;
-    filp->f_pos = *ppos;
     return (long)written;
 }
 
 static loff_t xos_ext4_llseek(struct file *filp, loff_t offset, int whence)
 {
-    loff_t position;
-    xinode *node;
-
-    if (filp == NULL || filp->f_dentry == NULL ||
-        filp->f_dentry->file_node == NULL) return -EINVAL;
-    node = filp->f_dentry->file_node;
-    if (whence == SEEK_SET) position = offset;
-    else if (whence == SEEK_CUR) position = filp->f_pos + offset;
-    else if (whence == SEEK_END) position = (loff_t)node->file_size + offset;
-    else return -EINVAL;
-    if (position < 0 || position > 0xffffffffLL) return -EINVAL;
-    filp->f_pos = position;
-    return position;
+    return xos_file_seek(filp, offset, whence, 0xffffffffLL);
 }
 
 static int xos_ext4_readdir(struct file *filp, void *buf, filldir_t filldir)
@@ -1033,34 +1129,50 @@ static int xos_ext4_readdir(struct file *filp, void *buf, filldir_t filldir)
     int ret;
 
     if (filp == NULL || filp->f_dentry == NULL || filldir == NULL ||
-        filp->f_dentry->file_node == NULL) return -EINVAL;
-    if (filp->f_pos < 0) return -EINVAL;
+        filp->f_dentry->file_node == NULL){
+        return -EINVAL;
+    }
+    if (filp->f_pos < 0){
+        return -EINVAL;
+    }
     node = filp->f_dentry->file_node;
-    if (!S_ISDIR(node->node_mode)) return -ENOTDIR;
+    if (!S_ISDIR(node->node_mode)){
+        return -ENOTDIR;
+    }
     private_data = node->private_data;
-    if (private_data == NULL || private_data->sbi->block_size > 4096U)
+    if (private_data == NULL || private_data->sbi->block_size > 4096U){
         return -EIO;
+    }
     if (filp->f_pos == 0) {
-        if (filldir(buf, ".", 1, 0, node->node_num, DT_DIR) < 0) return 0;
+        if (filldir(buf, ".", 1, 0, node->node_num, DT_DIR) < 0){
+            return 0;
+        }
         filp->f_pos = 1;
     }
     if (filp->f_pos == 1) {
-        if (filldir(buf, "..", 2, 1, parent_xinode(filp->f_dentry), DT_DIR) < 0)
+        if (filldir(buf, "..", 2, 1, parent_xinode(filp->f_dentry), DT_DIR) < 0){
             return 0;
+        }
         filp->f_pos = 2;
     }
     block = xos_kmalloc(private_data->sbi->block_size);
-    if (block == NULL) return -ENOMEM;
+    if (block == NULL){
+        return -ENOMEM;
+    }
     disk_offset = (uint64)filp->f_pos - 2;
     while (disk_offset < node->file_size) {
         uint32 block_offset = disk_offset % private_data->sbi->block_size;
         uint32 block_base = (uint32)(disk_offset - block_offset);
         uint32 pos = block_offset;
         uint32 limit = private_data->sbi->block_size;
-        if (limit > node->file_size - block_base) limit = node->file_size - block_base;
+        if (limit > node->file_size - block_base){
+            limit = node->file_size - block_base;
+        }
         memset(block, 0, private_data->sbi->block_size);
         size = private_data->sbi->block_size;
-        if (size > node->file_size - block_base) size = node->file_size - block_base;
+        if (size > node->file_size - block_base){
+            size = node->file_size - block_base;
+        }
         ret = xos_ext4_read_inode_data(private_data->sbi,
                                        &private_data->disk_inode,
                                        block_base, block, size);
@@ -1090,12 +1202,15 @@ static int xos_ext4_readdir(struct file *filp, void *buf, filldir_t filldir)
             type = DT_UNKNOWN;
             if (inode_no != 0) {
                 if (private_data->sbi->feature_incompat &
-                    XOS_EXT4_FEATURE_INCOMPAT_FILETYPE)
+                    XOS_EXT4_FEATURE_INCOMPAT_FILETYPE){
                     type = xos_ext4_dirent_type(block[pos + 7], 0);
+                }
                 if (type == DT_UNKNOWN) {
                     ret = xos_ext4_read_inode(private_data->sbi, inode_no,
                                                &entry_inode);
-                    if (ret < 0) goto out;
+                    if (ret < 0){
+                        goto out;
+                    }
                     type = xos_ext4_dirent_type(0, entry_inode.mode);
                 }
             }
@@ -1155,6 +1270,7 @@ static xfile_ops_t xos_ext4_file_ops = {
     .open = xos_ext4_open,
     .release = xos_ext4_release,
     .read = xos_ext4_read,
+    .read_kernel = xos_ext4_read,
     .write = xos_ext4_write,
     .llseek = xos_ext4_llseek,
 };
@@ -1199,7 +1315,9 @@ static int xos_ext4_mount(struct xos_vfs_file_type *fs_name,
     }
 
     saved_sbi = xos_kmalloc(sizeof(*saved_sbi));
-    if (saved_sbi == NULL) return -ENOMEM;
+    if (saved_sbi == NULL){
+        return -ENOMEM;
+    }
     *saved_sbi = sbi;
     mutext_init(&saved_sbi->write_lock);
     super = xos_kmalloc(sizeof(*super));
@@ -1287,7 +1405,9 @@ static void xos_ext4_release_dentry(xdentry *dentry)
 
 void release_ext4fs(xsuperblock *super)
 {
-    if (super == NULL) return;
+    if (super == NULL){
+        return;
+    }
     /* The mount owner must first ensure no open files or external dentry
      * references remain; unmount/busy checking is not implemented yet. */
     if (super->root_dentry != NULL){
