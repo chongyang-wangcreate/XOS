@@ -30,7 +30,7 @@ SECTIONS {
     . = KERNEL_START + LOAD_ADDR_START;
     __text = .;
 
-    /* ---------- 启动代码（.text.boot）---------- */
+    /* ---------- 启动代码(text.boot)--------- */
     .text.boot : AT(ADDR(.text.boot) - 0xffffffc000000000) {
         __head_start = .;
         KEEP(*(.text.boot))
@@ -134,6 +134,7 @@ SECTIONS {
     PROVIDE(kernel_end = ADDR(.kernel_reserved) + SIZEOF(.kernel_reserved));
     
     kernel_end_phys = kernel_end - 0xffffffc000000000;
+    PROVIDE(__kernel_reserved_start_phys = ADDR(.kernel_reserved) - KERNEL_START);
     __bss_start_phys = __bss_start - 0xffffffc000000000;
     __bss_end_phys = __bss_end - 0xffffffc000000000;
 
@@ -187,9 +188,11 @@ SECTIONS {
     PROVIDE(_user_bss_saddr = user_bss_start);
     PROVIDE(_user_bss_eaddr = user_bss_end);
     PROVIDE(_user_bss_lma = LOADADDR(.user_bss));
+    PROVIDE(_user_bss_end_lma = LOADADDR(.user_bss) + SIZEOF(.user_bss));
     PROVIDE(_user_image_raw_end_lma = ALIGN(LOADADDR(.user_bss) + SIZEOF(.user_bss), PAGE_SIZE));
     PROVIDE(_user_image_end_lma = ALIGN(_user_image_raw_end_lma + IMAGE_TAIL_GUARD_SIZE, PAGE_SIZE));
     PROVIDE(_user_image_end_lma_virt = KERNEL_START + _user_image_end_lma);
+    PROVIDE(_image_size = _user_image_end_lma - LOAD_ADDR_START);
     PROVIDE (_user_vma = _user_text_saddr);
     PROVIDE (_user_lma = _user_text_lma);
 

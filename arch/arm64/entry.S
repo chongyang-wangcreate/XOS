@@ -1,11 +1,10 @@
-.equ VA_KERNEL_START,       0xFFFFFFC000000000
-.equ VA_LINEAR_BASE,        0xFFFFFF8000000000
-.equ VA_IO_BASE,            0xFFFFFFFE00000000
-.equ PHYS_MEM_START,        0x40000000
-.equ BOOR_EARLY_MAP_END,    0x60000000
-.equ DEVICE_MEM_START,      0x08000000      /* 注意：应该是0x08000000，不是0x09000000 */
-.equ DEVICE_MEM_END,        0x3FFFFFFF
-.equ UART0_PHYS,            0x09000000
+#include "platform_config.h"
+#include "address_layout.h"
+
+.equ PHYS_MEM_START,        SOC_PHYS_MEM_BASE
+.equ BOOR_EARLY_MAP_END,    SOC_EARLY_MAP_END
+.equ DEVICE_MEM_START,      SOC_DEVICE_START
+.equ DEVICE_MEM_END,        SOC_DEVICE_END
 .equ PAGESIZE,              4096
 .equ CPU_BOOT_STACK_SIZE,   0x4000
 .equ MPIDR_MASK    ,   0xff
@@ -49,13 +48,13 @@
     isb
 .endm
 
-.macro clear_bss
-    ldr x1, =__bss_start_phys
-    ldr w2, =__bss_size
+.macro zero_range begin,end
+    ldr x1, =\begin
+    ldr x2, =\end
 1:
-    cbz w2,2f
+    cmp x1, x2
+    b.hs 2f
     str xzr,[x1],#8
-    sub w2,w2,#1
     b 1b
 2:
 .endm
@@ -127,7 +126,51 @@
     msr sctlr_el1,x0
     isb
 .endm
+
+.macro enter_el1
+    msr daifset, #0xf
+    mrs x1, CurrentEL
+    cmp x1, #0x8
+    b.ne 2f
+    mov x1, #(1 << 31)
+    msr hcr_el2, x1
+    mov x1, #3
+    msr cnthctl_el2, x1
+    msr cntvoff_el2, xzr
+    mrs x1, icc_sre_el2
+    orr x1, x1, #1
+    orr x1, x1, #8
+    msr icc_sre_el2, x1
+    isb
+    msr cptr_el2, xzr
+    ldr x1, =0x30d00800
+    msr sctlr_el1, x1
+    mov x1, #0x3c5
+    msr spsr_el2, x1
+    adr x1, 1f
+    msr elr_el2, x1
+    eret
+2:
+    cmp x1, #0x4
+    b.ne hang
+1:
+    msr spsel, #1
+.endm
+
 .section ".text.boot"
+
+.global _start
+_start:
+    b kernel_entry
+    .long 0
+    .quad SOC_IMAGE_OFFSET
+    .quad _image_size
+    .quad 0xa
+    .quad 0
+    .quad 0
+    .quad 0
+    .long 0x644d5241
+    .long 0
 
 .global replace_boot_mapping
 replace_boot_mapping:
@@ -141,18 +184,19 @@ replace_boot_mapping:
     isb
     ret
 
-.global _start
-
-_start:
+kernel_entry:
     mov x20, x0
-    mrs x1, mpidr_el1
-    and x1, x1, #MPIDR_MASK
-    cbz x1, primary_start
-    b secondary_boot_wait
+    adr x1, _start
+    ldr x2, =SOC_KERNEL_LOAD
+    cmp x1, x2
+    b.ne hang
+    enter_el1
 
 primary_start:
     enable_fp
-    clear_bss
+    zero_range __bss_start_phys,__bss_end_phys
+    zero_range __kernel_reserved_start_phys,kernel_end_phys
+    zero_range _user_bss_lma,_user_bss_end_lma
     install_boot_page_tables
     set_mmu_regs
     enable_mmu
@@ -168,6 +212,7 @@ secondary_boot_wait:
 .global secondary_entry
 secondary_entry:
     mov x20,x0
+    enter_el1
     enable_fp
     set_mmu_regs
     enable_mmu
