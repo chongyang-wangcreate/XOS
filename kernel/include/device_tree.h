@@ -40,6 +40,15 @@ typedef struct xos_dtb_irq{
 typedef struct xos_dtb_cpu{
     uint64 mpidr;
     uint64 release_addr;
+    uint64 clock_hz;
+    uint32 phandle;
+    uint32 capacity;
+    int socket_id;
+    int cluster_id;
+    int core_id;
+    int thread_id;
+    int has_topology;
+    char compatible[64];
     char enable_method[16];
     int  enable;
 
@@ -58,6 +67,8 @@ typedef struct xos_dtb_desc{
     uint32 boot_cpuid_phys;
     uint32 cpu_count;
     xos_dtb_cpu_t cpus[XOS_DTB_MAX_CPUS];
+    char compatible[256];
+    uint32 compatible_len;
     char   model[64];
     char   bootrags[128];
     char   source[16];
@@ -65,6 +76,8 @@ typedef struct xos_dtb_desc{
 }xos_dtb_desc_t;
 
 typedef struct xos_dtb_node{
+    const uint32 *properties;
+    const uint32 *properties_end;
     char name[64];
     char path[128];
     char compatible[128];
@@ -77,7 +90,14 @@ typedef struct xos_dtb_node{
     uint32 interrupt_parent;
     uint32 interrupt_controller;
     uint64 cpu_release_addr;
+    uint64 clock_hz;
+    uint32 capacity;
+    uint32 cpu_phandle;
+    int parent_index;
     char   enable_method[16];
+    char   method[8];
+    char interrupt_names[128];
+    uint32 interrupt_names_len;
     xos_dbt_reg_t regs[XOS_DTB_MAX_REGS];
     uint32 nr_regs;
     xos_dtb_irq_t irqs[XOS_DTB_MAX_IRQS];
@@ -137,5 +157,15 @@ extern xos_dtb_node_t *xos_get_node_by_compatible_index(
 extern xos_dtb_node_t *xos_get_node_by_phandle(uint32 phandle);
 int xos_dtb_node_is_compatible(const xos_dtb_node_t *node,const char *compatible);
 int xos_dtb_get_irq(const xos_dtb_node_t *node,uint32 index,uint32 *irq);
+int xos_dtb_irq_index(const xos_dtb_node_t *node, const char *name);
 uint64 xos_dtb_detect_phys(void);
+int xos_dtb_limit_usable(uint64 start, uint64 *end);
+typedef int (*xos_dtb_reserved_fn)(uint64 base, uint64 size, void *context);
+int xos_dtb_for_each_reserved(xos_dtb_reserved_fn visit, void *context);
+int xos_dtb_root_is_compatible(const char *compatible);
+xos_dtb_node_t *xos_dtb_get_node_by_path(const char *path);
+int xos_dtb_collect_cpus(void);
+const void *xos_dtb_get_property(const xos_dtb_node_t *node,
+                                const char *name, uint32 *length);
+int xos_dtb_resolve_stdout(xos_dtb_node_t **node);
 #endif

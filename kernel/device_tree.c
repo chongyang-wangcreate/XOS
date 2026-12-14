@@ -31,8 +31,6 @@ static void parse_node_prop(xos_dtb_node_t *node,const char *name,
                             const uint32 *data, uint32 len,
                             uint32 parent_addr_cells,uint32 parent_size_cells);
 
-static void collect_cpu_topology(void);
-static int  node_is_cpu(const xos_dtb_node_t *node);
 static int  parse_uint64_prop(const uint32 *data,uint32 len ,uint64 *val);                           
 static void parse_node_interrupts(xos_dtb_node_t *node,
                                 const uint32 *data ,uint32 len,
@@ -51,6 +49,8 @@ static uint64 g_boot_dtb_phys;
 static xos_dtb_desc_t   g_dtb_info;
 static xos_dtb_node_t   g_dtb_nodes[XOS_DTB_MAX_NODES];
 static int g_dtb_node_count;
+static const char *g_dtb_strings;
+static uint32 g_dtb_strings_size;
 
 static uint32 fdt32_to_cpu(uint32 v)
 {
@@ -105,11 +105,24 @@ static int xos_parse_blob(xos_dtb_ctx_t *ctx)
     g_dtb_info.total_size = fdt32_to_cpu(hdr->totalsize);
     g_dtb_info.boot_cpuid_phys = fdt32_to_cpu(hdr->boot_cpuid_phys);
     if(g_dtb_info.total_size < sizeof(fdt_header_t)||
-       g_dtb_info.total_size > (16*1024*1024UL)){
+       g_dtb_info.total_size > (16*1024*1024UL) ||
+       g_dtb_info.total_size > SOC_EARLY_MAP_END - g_boot_dtb_phys){
        return -1;
     }
     off_dt_struct = fdt32_to_cpu(hdr->off_dt_struct);
     size_dt_struct = fdt32_to_cpu(hdr->size_dt_struct);
+    uint32 strings_offset = fdt32_to_cpu(hdr->off_dt_string);
+    g_dtb_strings_size = fdt32_to_cpu(hdr->size_dt_string);
+    if(strings_offset > g_dtb_info.total_size ||
+       g_dtb_strings_size > g_dtb_info.total_size - strings_offset){
+        return -1;
+    }
+    g_dtb_strings = (const char *)hdr + strings_offset;
+    if((off_dt_struct & 3U) || (size_dt_struct & 3U) ||
+       off_dt_struct > g_dtb_info.total_size ||
+       size_dt_struct > g_dtb_info.total_size - off_dt_struct){
+        return -1;
+    }
     ctx->fdt_header = hdr;
     g_dtb_info.version = fdt32_to_cpu(ctx->fdt_header->version);
     g_dtb_info.last_comp_version = fdt32_to_cpu(ctx->fdt_header->last_comp_version);
@@ -173,7 +186,10 @@ int xos_parse_dtb(void)
             continue;
         }
     }
-    collect_cpu_topology();
+    if(xos_dtb_collect_cpus() < 0){
+        printk(PT_ERROR, "invalid CPU device tree topology\n");
+        return -1;
+    }
     g_dtb_info.valid = 1;
     return 0;
 }
@@ -245,6 +261,26 @@ xos_dtb_node_t *xos_dtb_get_node(uint32 index)
     return index < (uint32)g_dtb_node_count ? &g_dtb_nodes[index] : NULL;
 }
 
+xos_dtb_node_t *xos_dtb_get_node_by_path(const char *path)
+{
+    int index;
+    if(!path){
+        return NULL;
+    }
+    for(index = 0; index < g_dtb_node_count; index++){
+        if(str_eq(g_dtb_nodes[index].path, path)){
+            return &g_dtb_nodes[index];
+        }
+    }
+    return NULL;
+}
+
+int xos_dtb_root_is_compatible(const char *compatible)
+{
+    return compatible_is_match(g_dtb_info.compatible,
+                               g_dtb_info.compatible_len, compatible);
+}
+
 xos_dtb_node_t *xos_get_node_by_compatible_index(const char *compatible,
                                                  uint32 index)
 {
@@ -283,14 +319,122 @@ static uint64 bounded_len(const char *s ,const char *limit)
     return (uint64)(p_cur - s);
 }
 
+int xos_dtb_irq_index(const xos_dtb_node_t *node, const char *name)
+{
+    uint32 offset = 0;
+    uint32 index = 0;
+    if(!node || !name){
+        return -1;
+    }
+    while(offset < node->interrupt_names_len){
+        uint32 length = bounded_len(node->interrupt_names + offset,
+                                    node->interrupt_names + node->interrupt_names_len);
+        if(length >= node->interrupt_names_len - offset){
+            return -1;
+        }
+        if(str_eq(node->interrupt_names + offset, name)){
+            return index < node->nr_irqs ? (int)index : -1;
+        }
+        offset += length + 1;
+        index++;
+    }
+    return -1;
+}
+
+const void *xos_dtb_get_property(const xos_dtb_node_t *node,
+                                const char *name, uint32 *length)
+{
+    const uint32 *cursor;
+    if(length){
+        *length = 0;
+    }
+    if(!node || !name || !node->properties){
+        return NULL;
+    }
+    cursor = node->properties;
+    while(cursor < node->properties_end){
+        uint32 token = fdt32_to_cpu(*cursor++);
+        uint32 size;
+        uint32 offset;
+        if(token == FDT_NOP){
+            continue;
+        }
+        if(token != FDT_PROP || node->properties_end - cursor < 2){
+            break;
+        }
+        size = fdt32_to_cpu(*cursor++);
+        offset = fdt32_to_cpu(*cursor++);
+        if(size > (uint64)((const char *)node->properties_end - (const char *)cursor) ||
+           offset >= g_dtb_strings_size ||
+           bounded_len(g_dtb_strings + offset, g_dtb_strings + g_dtb_strings_size) ==
+               g_dtb_strings_size - offset){
+            return NULL;
+        }
+        if(str_eq(g_dtb_strings + offset, name)){
+            if(length){
+                *length = size;
+            }
+            return cursor;
+        }
+        cursor += align4(size) / sizeof(uint32);
+    }
+    return NULL;
+}
+
+/*
+    解析标准输出
+*/
+int xos_dtb_resolve_stdout(xos_dtb_node_t **node)
+{
+    xos_dtb_node_t *chosen = xos_dtb_get_node_by_path("/chosen");
+    const char *value;
+    uint32 length;
+    uint32 index = 0;
+    char path[128];
+    if(!node){
+        return -1;
+    }
+    *node = NULL;
+    value = xos_dtb_get_property(chosen, "stdout-path", &length);
+    if(!value){
+        return 0;
+    }
+    if(!length || bounded_len(value, value + length) != length - 1){
+        return -1;
+    }
+    while(value[index] && value[index] != ':'){
+        if(index >= sizeof(path) - 1){
+            return -1;
+        }
+        path[index] = value[index];
+        index++;
+    }
+    path[index] = '\0';
+    if(!index){
+        return -1;
+    }
+    if(path[0] != '/'){
+        xos_dtb_node_t *aliases = xos_dtb_get_node_by_path("/aliases");
+        value = xos_dtb_get_property(aliases, path, &length);
+        if(!value || !length || length > sizeof(path) || value[0] != '/' ||
+           bounded_len(value, value + length) != length - 1){
+            return -1;
+        }
+        memcpy(path, value, length);
+    }
+    *node = xos_dtb_get_node_by_path(path);
+    return *node && (*node)->enabled ? 1 : -1;
+}
+
 static int handle_begin_node(xos_dtb_ctx_t *ctx)
 {
     const char *name = (const char*)ctx->cur;
-    unsigned int name_len = bounded_len(name,ctx->blob_end);
+    unsigned int name_len = bounded_len(name,(const char *)ctx->struct_end);
     char node_name[64];
     unsigned int copy_len;
 
-    if(name + name_len > ctx->blob_end){
+    if(name_len == (uint64)((const char *)ctx->struct_end - name) ||
+       align4(name_len + 1) > (uint64)((const char *)ctx->struct_end - name)){
         return -1;
     }
     copy_len = (name_len < sizeof(node_name) - 1)?
@@ -342,14 +486,20 @@ static int handle_prop(xos_dtb_ctx_t *ctx)
     uint32 nameoff;
     const char *prop_name;
     const uint32 *data;
-    if((char*)ctx->cur + 2*sizeof(uint32) > ctx->blob_end){
+    if(ctx->struct_end - ctx->cur < 2){
         return -1;
     }
     len = fdt32_to_cpu(*ctx->cur++);
     nameoff = fdt32_to_cpu(*ctx->cur++);
+    if(nameoff >= g_dtb_strings_size ||
+       bounded_len(g_dtb_strings + nameoff, g_dtb_strings + g_dtb_strings_size) ==
+           g_dtb_strings_size - nameoff){
+        return -1;
+    }
     prop_name = fdt_get_string(ctx->fdt_header,nameoff);
     data = ctx->cur;
-    if((char*)data + len > ctx->blob_end){
+    if(len > (uint64)((const char *)ctx->struct_end - (const char *)data) ||
+       align4(len) > (uint64)((const char *)ctx->struct_end - (const char *)data)){
         return -1;
     }
     parse_common_prop(ctx,prop_name,data,len);
@@ -400,6 +550,9 @@ static void parse_root_prop(xos_dtb_desc_t *info,const char *name,const uint32 *
         info->size_cells = fdt32_to_cpu(data[0]);
     }else if(str_eq(name,"model")){
         copy_fdt_string(info->model,sizeof(info->model),data,len);
+    }else if(str_eq(name,"compatible")){
+        copy_fdt_bytes(info->compatible,sizeof(info->compatible),data,len,
+                       &info->compatible_len);
     }
 }
 
@@ -414,6 +567,15 @@ static void parse_memory_reg(xos_dtb_desc_t *info,const uint32 *data,uint32 len)
 {
     uint32 addr_cells = info->address_cells ? info->address_cells:2;
     uint32 size_cells = info->size_cells ? info->size_cells :2;
+    /*
+     * 旧单段视图仅读取完整的首个元组；实际多 bank 由 dtb_memory.c 严格收集。
+     * 拒绝短属性和不支持的 cell 宽度，避免在后续验证前已越界读取 reg。
+     */
+    if((addr_cells != 1 && addr_cells != 2) ||
+       (size_cells != 1 && size_cells != 2) ||
+       len < (addr_cells + size_cells) * sizeof(uint32)){
+        return;
+    }
     if(addr_cells == 2){
         info->mem_start = fdt64_to_cpu(data);
         data += 2;
@@ -691,7 +853,7 @@ static void parse_node_prop(xos_dtb_node_t *node,const char *name,
     }else if(str_eq(name,"device_type")){
         copy_fdt_string(node->device_type,sizeof(node->device_type),data,len);
     }else if(str_eq(name,"status")){
-        if(str_eq((const char*)data,"disabled")){
+        if(!str_eq((const char*)data,"okay") && !str_eq((const char*)data,"ok")){
             node->enabled = 0;
         }
     }else if(str_eq(name,"non-removable")){
@@ -722,6 +884,17 @@ static void parse_node_prop(xos_dtb_node_t *node,const char *name,
         node->interrupt_controller = 1;
     }else if(str_eq(name,"enable-method")){
         copy_fdt_string(node->enable_method,sizeof(node->enable_method),data,len);
+    }else if(str_eq(name,"method")){
+        copy_fdt_string(node->method,sizeof(node->method),data,len);
+    }else if(str_eq(name,"interrupt-names")){
+        copy_fdt_bytes(node->interrupt_names,sizeof(node->interrupt_names),data,len,
+                       &node->interrupt_names_len);
+    }else if(str_eq(name,"clock-frequency")){
+        parse_uint64_prop(data, len, &node->clock_hz);
+    }else if(str_eq(name,"capacity-dmips-mhz") && len == sizeof(uint32)){
+        node->capacity = fdt32_to_cpu(data[0]);
+    }else if(str_eq(name,"cpu") && len == sizeof(uint32)){
+        node->cpu_phandle = fdt32_to_cpu(data[0]);
     }else if(str_eq(name,"cpu-release-addr")){
         if(parse_uint64_prop(data,len,&node->cpu_release_addr) < 0){
             node->cpu_release_addr = 0;
@@ -748,47 +921,6 @@ static int parse_uint64_prop(const uint32 *data ,uint32 len,uint64 *val)
     return -1;
 }
 
-static int node_is_cpu(const xos_dtb_node_t *node)
-{
-    if(node == NULL || !node->enabled){
-        return 0;
-    }
-    if(node->nr_regs == 0){
-        return 0; /* 没有 reg 就无法建立可靠的 MPIDR 映射。 */
-    }
-    if(node->level != 2){
-        return 0;
-    }
-    if(!compare_string(node->path,"/cpus/")){
-        return 0;
-    }
-    if(node->device_type[0] != '\0' && !str_eq(node->device_type,"cpu")){
-        return 0;
-    }
-    return compare_string(node->name,"cpu@");
-}
-static void collect_cpu_topology(void)
-{
-    int i;
-    g_dtb_info.cpu_count = 0;
-    for(i = 0; i < g_dtb_node_count && g_dtb_info.cpu_count < XOS_DTB_MAX_CPUS ;i++){
-        xos_dtb_node_t *node = &g_dtb_nodes[i];
-        xos_dtb_cpu_t *cpu;
-        if(!node_is_cpu(node)){
-            continue;
-        }
-        cpu = &g_dtb_info.cpus[g_dtb_info.cpu_count];
-        memset(cpu,0,sizeof(*cpu));
-        cpu->enable = 1;
-        if(node->nr_regs > 0){
-            cpu->mpidr = node->regs[0].start;
-        }
-        cpu->release_addr = node->cpu_release_addr;
-        strncpy(cpu->enable_method,node->enable_method,sizeof(cpu->enable_method) - 1);
-        g_dtb_info.cpu_count++;
-    }
-}
-
 static int add_dtb_node(xos_dtb_ctx_t *ctx,const char *node_name)
 {
     int parent = ctx->level - 1;
@@ -800,13 +932,14 @@ static int add_dtb_node(xos_dtb_ctx_t *ctx,const char *node_name)
 
    
     if(g_dtb_node_count >= XOS_DTB_MAX_NODES){
-        ctx->node_stack[ctx->level] = -1;
-        return 0;
+        return -1;
     }
     make_node_path(ctx->path_stack[ctx->level],sizeof(ctx->path_stack[ctx->level]),
                                    ctx->path_stack[parent],node_name);
     node = &g_dtb_nodes[g_dtb_node_count];
     memset(node,0,sizeof(*node));
+    node->properties = ctx->cur;
+    node->properties_end = ctx->struct_end;
     strncpy(node->name,node_name,sizeof(node->name) - 1);
     strncpy(node->path,(const char*)ctx->path_stack[ctx->level],sizeof(node->path) - 1);
     node->address_cells = ctx->addr_cells_stack[ctx->level];
@@ -814,7 +947,9 @@ static int add_dtb_node(xos_dtb_ctx_t *ctx,const char *node_name)
     node->interrupts_cells = ctx->irq_cells_stack[ctx->level];
     node->interrupt_parent = ctx->irq_parent_stack[ctx->level];
     node->level = ctx->level;
-    node->enabled = 1;
+    node->parent_index = ctx->node_stack[parent];
+    node->enabled = node->parent_index < 0 ? 1 :
+                    g_dtb_nodes[node->parent_index].enabled;
     ctx->node_stack[ctx->level] = g_dtb_node_count;
     g_dtb_node_count++;
     return 0;
@@ -835,7 +970,8 @@ int xos_dtb_init(void)
 {
     int ret = 0;
     printk(PT_DEBUG,"dtb init start\n\r");
-    if(g_boot_dtb_phys < PHYS_MEM_START || g_boot_dtb_phys > PHYS_MEM_END){
+    if((g_boot_dtb_phys & 7) || g_boot_dtb_phys < PHYS_MEM_START ||
+       g_boot_dtb_phys > SOC_EARLY_MAP_END - sizeof(fdt_header_t)){
         printk(PT_ERROR,"dtb invalid boot phys=0x%lx\n\r",g_boot_dtb_phys);
         return -1;
     }
@@ -851,8 +987,10 @@ int xos_dtb_init(void)
 
 void xos_dtb_set_boot_phys(uint64 phys)
 {
+#ifndef CONFIG_SOC_RK3568
     if(phys == 0){
         phys = 0x58000000UL;
     }
+#endif
     g_boot_dtb_phys = phys;
 }

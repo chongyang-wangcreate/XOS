@@ -24,7 +24,7 @@
 
 #include "types.h"
 #include "list.h"
-#include "../../../device/dev_addr_def.h"
+#include "dev_addr_def.h"
 #include "mmu.h"
 #include "mem_layout.h"
 #include "setup_map.h"

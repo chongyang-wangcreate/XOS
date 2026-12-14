@@ -1,0 +1,25 @@
+/dts-v1/;
+
+/include/ "rk3568.dtsi"
+
+/ {
+    model = "XOS RK3568 generic bring-up (2 GiB RAM, UART2)";
+    compatible = "xos,rk3568-generic", "rockchip,rk3568";
+
+    aliases {
+        serial0 = &uart2;
+    };
+
+    chosen {
+        stdout-path = "serial0";
+    };
+
+    memory@0 {
+        device_type = "memory";
+        reg = <0 0 0 0x80000000>;
+    };
+};
+
+&uart2 {
+    status = "okay";
+};
