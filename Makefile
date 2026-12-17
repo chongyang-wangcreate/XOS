@@ -131,6 +131,7 @@ KERNEL_OBJ = \
     kernel/workqueue.o\
     kernel/xos_sem.o \
     kernel/device_tree.o \
+    soc/core.o \
     kernel/cpu_topology.o \
     kernel/memblock.o
 

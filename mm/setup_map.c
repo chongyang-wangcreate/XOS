@@ -392,7 +392,7 @@ int xos_kernel_map(void)
     return 0;
 }  
 
-void all_phys_linear_map(void)
+int all_phys_linear_map(void)
 {
     int zone_cnt;
     int i;
@@ -448,7 +448,7 @@ void all_phys_linear_map(void)
     }
     printk(PT_WARRING,"Linear mapping complete: 0x%lx - 0x%lx\n", 
           xos_zone_linear_map_start(), xos_zone_linear_map_end());
-   
+    return 0;
 }
 
 pmd_t* get_pmd(pgd_t *pgdir, void *va)

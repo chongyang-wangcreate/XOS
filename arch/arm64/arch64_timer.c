@@ -90,10 +90,11 @@ void arch64_timer_start(void)
 }
 
 
-void xos_timer_init()
+int xos_timer_init(void)
 {
     arch64_timer_init(TICK_TIMER_COUNT);
     arch64_timer_start();
+    return 0;
 }
 static inline uint64_t arch_timer_frequecy(void)
 {

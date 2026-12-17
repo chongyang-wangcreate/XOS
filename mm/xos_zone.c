@@ -571,10 +571,10 @@ void zone_init(xos_zone_t * zone_area, int zone_id)
 
 
 
-void xos_zone_init()
+int xos_zone_init(void)
 {
     zone_early_init();
-    
+    return 0;
 }
 
 void test_buddy()

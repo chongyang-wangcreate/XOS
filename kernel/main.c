@@ -60,6 +60,7 @@
 #include "boot_mem.h"
 #include "uart.h"
 #include "device_tree.h"
+#include "soc.h"
 #include "memblock.h"
 #include "smp_test.h"
 #include "xos_pid.h"
@@ -85,7 +86,7 @@ extern void * exce_vectors;
 extern void * k_bss_start;
 extern void * k_bss_end;
 extern void init_ext4fs(void);
-
+extern int xos_boot_apps_init(void);
 #define wfi()       asm volatile("wfi" : : : "memory")
 
 char idle_stack[1024];
@@ -103,11 +104,20 @@ void clear_kbss (void)
 
 void kernel_idle(char *array)
 {
+    #if 0
     while(1){
         printk(PT_RUN,"idle idle idle%s:%d\n\r",__FUNCTION__,__LINE__);
         /*
             to do
         */
+    }
+    #endif
+    while(1){
+    if(sched_balance_idle_cpu((int)cur_cpuid())){
+        schedule();
+        continue;
+    }
+    asm volatile("wfi" ::: "memory");
     }
 }
 
@@ -155,6 +165,7 @@ void start_init(char *array)
 #endif
 
     init_ext4fs();
+
     xos_boot_secondary_cpus();
 #ifdef CONFIG_SMP_TEST
     xos_smp_selftest();
@@ -210,6 +221,9 @@ void kernel_init (uint64 dtb_phys)
         printk(PT_ERROR,"dtb init failed\n\r");
         return;
     }
+    if(xos_soc_init() < 0 ){
+        return;
+    }
     if(xos_memblock_init() < 0){
         printk(PT_ERROR,"xos_memblock_init failed\n\r");
         return;
@@ -222,17 +236,33 @@ void kernel_init (uint64 dtb_phys)
         printk(PT_ERROR, "kernel section mapping failed\n");
         return;
     }
-    all_phys_linear_map();
-    xos_zone_init();
+    if(all_phys_linear_map() < 0 ){
+        printk(PT_ERROR, "physical memory map failed\n");
+        return;
+    }
+    if(xos_zone_init() < 0){
+
+        printk(PT_ERROR, "zone initialization failed\n");
+    }
+#ifdef CONFIG_SMP_TEST
+    if(xos_zone_selftest() < 0){
+        return;
+    }
+#endif
     mem_cache_init();
 
     xos_uart_puts("Hello from kernel_init 5\n");
     local_irq_disable();
-    xos_irq_init();
+    if(xos_irq_init() < 0){
+        printk(PT_ERROR, "interrupt controller init failed\n");
+        return;
+    }
     xos_uart_irq_init();
     xos_set_vector_entry();
 
-    xos_timer_init();
+    if(xos_timer_init() < 0){
+        return;
+    }
 
     task_global_init();
     pid_init();

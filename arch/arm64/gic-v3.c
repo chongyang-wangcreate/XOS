@@ -11,9 +11,11 @@
 #include "error.h"
 #include "mem_layout.h"
 #include "cpu_desc.h"
+#include "platform_config.h"
+#include "device_tree.h"
 
-#define GIC_DIST_BASE_ADDR  0x08000000
-#define GIC_RD_BASE_ADDR    0x080A0000
+#define GIC_DIST_BASE_ADDR  SOC_GIC_DIST_BASE
+#define GIC_RD_BASE_ADDR    SOC_GIC_REDIST_BASE
 
 int gic_configure_irq(unsigned int irq, unsigned int type,
 		       void __iomem *base, void (*sync_access)(void))
@@ -29,10 +31,12 @@ int gic_configure_irq(unsigned int irq, unsigned int type,
 	 * for "irq", depending on "type".
 	 */
 	val = oldval = readl_relaxed(base + GIC_DIST_CONFIG + confoff);
-	if (type & IRQ_TYPE_LEVEL_MASK)
+	if (type & IRQ_TYPE_LEVEL_MASK){
 		val &= ~confmask;
-	else if (type & IRQ_TYPE_EDGE_BOTH)
+	}
+	else if (type & IRQ_TYPE_EDGE_BOTH){
 		val |= confmask;
+	}
 
 	/* If the current configuration is the same, then we are done */
 	if (val == oldval)
@@ -51,14 +55,17 @@ int gic_configure_irq(unsigned int irq, unsigned int type,
 	writel_relaxed(val, base + GIC_DIST_CONFIG + confoff);
 	if (readl_relaxed(base + GIC_DIST_CONFIG + confoff) != val)
 	{
-		if ((irq >= 32))
+		if ((irq >= 32)){
 			ret = -EINVAL;
-		else
+		}
+		else{
 			printk(PT_DEBUG,"GIC: PPI%d is secure or misconfigured\n",irq - 16);
+		}
 	}
 
-	if (sync_access)
+	if (sync_access){
 		sync_access();
+	}
 
 	return ret;
 }
@@ -92,8 +99,9 @@ void gic_dist_config(void __iomem *base, int gic_irqs,
 			       base + GIC_DIST_ENABLE_CLEAR + i / 8);
 	}
 
-	if (sync_access)
+	if (sync_access){
 		sync_access();
+	}
 }
 
 void gic_cpu_config(void __iomem *base, void (*sync_access)(void))
@@ -116,8 +124,9 @@ void gic_cpu_config(void __iomem *base, void (*sync_access)(void))
 		writel_relaxed(GICD_INT_DEF_PRI_X4,
 					base + GIC_DIST_PRI + i * 4 / 4);
 
-	if (sync_access)
+	if (sync_access){
 		sync_access();
+	}
 }
 
 struct redist_region
@@ -223,31 +232,36 @@ static void gic_enable_redist(bool enable)
 	rbase = gic_data_rdist_rd_base();
 
 	val = readl_relaxed(rbase + GICR_WAKER);
-	if (enable)
+	if (enable){
 		/* Wake up this CPU redistributor */
 		val &= ~GICR_WAKER_ProcessorSleep;
-	else
+	}
+	else{
 		val |= GICR_WAKER_ProcessorSleep;
+	}
 	writel_relaxed(val, rbase + GICR_WAKER);
 
 	if (!enable)
 	{ /* Check that GICR_WAKER is writeable */
 		val = readl_relaxed(rbase + GICR_WAKER);
-		if (!(val & GICR_WAKER_ProcessorSleep))
-			return; /* No PM support in this redistributor */
+		if (!(val & GICR_WAKER_ProcessorSleep)){
+			return;
+		} /* No PM support in this redistributor */
 	}
 
 	while (--count)
 	{
 		val = readl_relaxed(rbase + GICR_WAKER);
-		if (enable ^ (bool)(val & GICR_WAKER_ChildrenAsleep))
+		if (enable ^ (bool)(val & GICR_WAKER_ChildrenAsleep)){
 			break;
+		}
 		cpu_relax();
 //		udelay(1);
 	};
-	if (!count)
+	if (!count){
 		printk(PT_DEBUG,"redistributor failed to %s...\n",
 						   enable ? "wakeup" : "sleep");
+	}
 }
 
 /*
@@ -258,10 +272,12 @@ static int gic_peek_irq(u32 hwirq, u32 offset)
 	u32 mask = 1 << (hwirq % 32);
 	void __iomem *base;
 
-	if (gic_irq_in_rdist(hwirq))
+	if (gic_irq_in_rdist(hwirq)){
 		base = gic_data_rdist_sgi_base();
-	else
+	}
+	else{
 		base = gic_data.dist_base;
+	}
 
 	return !!(readl_relaxed(base + offset + (hwirq / 32) * 4) & mask);
 }
@@ -371,13 +387,15 @@ static int gic_set_type(u32 hwirq, unsigned int type)
 	void __iomem *base;
 
 	/* Interrupt configuration for SGIs can't be changed */
-	if (irq < 16)
+	if (irq < 16){
 		return -EINVAL;
+	}
 
 	/* SPIs have restrictions on the supported types */
 	if (irq >= 32 && type != IRQ_TYPE_LEVEL_HIGH &&
-		type != IRQ_TYPE_EDGE_RISING)
+		type != IRQ_TYPE_EDGE_RISING){
 		return -EINVAL;
+	}
 
 	if (gic_irq_in_rdist(hwirq))
 	{
@@ -410,8 +428,9 @@ static int gic_validate_dist_version(void __iomem *dist_base)
 {
 	u32 reg = readl_relaxed(dist_base + GICD_PIDR2) & GIC_PIDR2_ARCH_MASK;
 
-	if (reg != GIC_PIDR2_ARCH_GICv3 && reg != GIC_PIDR2_ARCH_GICv4)
+	if (reg != GIC_PIDR2_ARCH_GICv3 && reg != GIC_PIDR2_ARCH_GICv4){
 		return -ENODEV;
+	}
 
 	return 0;
 }
@@ -609,8 +628,9 @@ int gic_init_bases(void __iomem *dist_base,
 	 */
 	typer = readl_relaxed(gic_data.dist_base + GICD_TYPER);
 	gic_irqs = GICD_TYPER_IRQS(typer);
-	if (gic_irqs > 1020)
+	if (gic_irqs > 1020){
 		gic_irqs = 1020;
+	}
 
 	gic_data.irq_nr = gic_irqs;
    
@@ -625,16 +645,22 @@ int gic_init_bases(void __iomem *dist_base,
 
 int gic_init(void)
 {
-	gic_init_bases(IO_P2V(GIC_DIST_BASE_ADDR),IO_P2V(GIC_RD_BASE_ADDR),
-                 CPU_NR);
-
-    return 0;
+    xos_dtb_node_t *node = xos_get_node_by_compatible("arm,gic-v3");
+    if(!node || !node->enabled || node->nr_regs < 2 ||
+       node->regs[0].start != GIC_DIST_BASE_ADDR ||
+       node->regs[1].start != GIC_RD_BASE_ADDR ||
+       node->regs[1].size < CPU_NR * 0x20000UL){
+        printk(PT_ERROR, "GIC device tree does not match %s\n", SOC_NAME);
+        return -1;
+    }
+    return gic_init_bases(IO_P2V(node->regs[0].start),
+                         IO_P2V(node->regs[1].start), CPU_NR);
 }
 
 
-void xos_irq_init()
+int xos_irq_init(void)
 {
-    gic_init();
+    return gic_init();
 }
 
 

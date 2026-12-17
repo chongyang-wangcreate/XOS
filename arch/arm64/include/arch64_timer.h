@@ -23,7 +23,7 @@ extern uint64 second_to_ticks(int seconds);
 extern uint64 arch64_timer_get_counter(void);
 extern uint64 arch64_timer_get_frequency(void);
 extern uint64 arch64_timer_us_to_ticks(uint64 usec);
-extern void xos_timer_init();
+extern int xos_timer_init(void);
 
 
 #endif

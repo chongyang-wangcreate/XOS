@@ -8,6 +8,7 @@
 #include "psci.h"
 #include "barriers.h"
 #include "arch64_timer.h"
+#include "device_tree.h"
 
 #define CPU_ONLINE_WAIT_LOOPS 10000000UL
 
@@ -22,15 +23,33 @@ static long psci_cpu_on(uint64 target_mpidr,
                                 uint64 entry_paddr,
                                 uint64 context_id)
 {
+    xos_dtb_node_t *node = xos_get_node_by_compatible("arm,psci-0.2");
+    int use_smc;
+    if(!node){
+        node = xos_get_node_by_compatible("arm,psci-1.0");
+    }
+    if(!node || !node->enabled){
+        return -1;
+    }
+    use_smc = strcmp(node->method, "smc") == 0;
+    if(!use_smc && strcmp(node->method, "hvc") != 0){
+        return -1;
+    }
     register uint64 x0 asm("x0") = PSCI_0_2_FN64_CPU_ON;
     register uint64 x1 asm("x1") = target_mpidr;
     register uint64 x2 asm("x2") = entry_paddr;
     register uint64 x3 asm("x3") = context_id;
-
-    asm volatile("hvc #0"
+    if(use_smc){
+        asm volatile("smc #0"
                  : "+r"(x0)
                  : "r"(x1), "r"(x2), "r"(x3)
                  : "memory");
+    }else{
+        asm volatile("hvc #0"
+                 : "+r"(x0)
+                 : "r"(x1), "r"(x2), "r"(x3)
+                 : "memory");
+    }
 
     return (long)x0;   // 返回值：0 表示成功，负数表示错误码
 }
