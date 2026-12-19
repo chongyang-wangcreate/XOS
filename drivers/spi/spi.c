@@ -45,10 +45,12 @@ static int spi_drv_remove(struct device_desc *dev)
 int spi_register_driver(struct spi_driver *sdrv)
 {
     sdrv->driver.bus = &spi_bus_type;
-    if (sdrv->probe)
+    if (sdrv->probe){
         sdrv->driver.drv_probe = spi_drv_probe;
-    if (sdrv->remove)
+    }
+    if (sdrv->remove){
     sdrv->driver.drv_move = spi_drv_remove;
+    }
     return driver_register(&sdrv->driver);
 }
 

@@ -44,7 +44,7 @@
 
 
 
-int driver_register(struct       driver_desc *drv)
+int driver_register(struct driver_desc *drv)
 {
     if(!drv){
         return -1;

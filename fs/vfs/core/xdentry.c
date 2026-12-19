@@ -207,19 +207,7 @@ xdentry *find_in_pdentry_unlock(xdentry *parent, path_name_t *name)
 }
 xdentry *dentry_from_child_link(dlist_t *node)
 {
-    int i;
-    if(node == NULL){
-        return NULL;
-    }
-    for(i = 0 ;i < MAX_DENTRY ; i++){
-        if(dentry_pool.dentry_cache_man[i].alloc_flags &&
-           node == &dentry_pool.dentry_cache_man[i].dentry_cache.ch_at_parent_list){
-            return &dentry_pool.dentry_cache_man[i].dentry_cache;
-        }
-
-    }
-    return NULL;
-
+    return node ? list_entry(node, xdentry, ch_at_parent_list) : NULL;
 }
 /*
     2024.11.08

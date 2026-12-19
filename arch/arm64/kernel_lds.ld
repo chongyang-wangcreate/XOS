@@ -19,7 +19,7 @@ USER_VADDR_START = 0x08048000;
 USER_VRANGE_SIZE = 8192K;
 
 /* 加载地址 */
-LOAD_ADDR_START = 0x40000000;
+LOAD_ADDR_START = XOS_KERNEL_LOAD;
 KERNEL_LINEAR_START = KERNEL_START + LOAD_ADDR_START;
 
 /* 主栈大小（保留原有定义） */
@@ -30,7 +30,7 @@ SECTIONS {
     . = KERNEL_START + LOAD_ADDR_START;
     __text = .;
 
-    /* ---------- 启动代码(text.boot)--------- */
+    /* ---------- 启动代码（.text.boot）---------- */
     .text.boot : AT(ADDR(.text.boot) - 0xffffffc000000000) {
         __head_start = .;
         KEEP(*(.text.boot))
@@ -80,6 +80,7 @@ SECTIONS {
         *(EXCLUDE_FILE(output/usr/*.o output/usr/libc/*.o).bss)
         *(EXCLUDE_FILE(output/usr/*.o output/usr/libc/*.o).bss.*)
         *(EXCLUDE_FILE(output/usr/*.o output/usr/libc/*.o) COMMON)
+        . = ALIGN(8);
         __bss_end = .;
 
     }
@@ -134,7 +135,7 @@ SECTIONS {
     PROVIDE(kernel_end = ADDR(.kernel_reserved) + SIZEOF(.kernel_reserved));
     
     kernel_end_phys = kernel_end - 0xffffffc000000000;
-    PROVIDE(__kernel_reserved_start_phys = ADDR(.kernel_reserved) - KERNEL_START);
+    __kernel_reserved_start_phys = ADDR(.kernel_reserved) - KERNEL_START;
     __bss_start_phys = __bss_start - 0xffffffc000000000;
     __bss_end_phys = __bss_end - 0xffffffc000000000;
 
@@ -188,11 +189,11 @@ SECTIONS {
     PROVIDE(_user_bss_saddr = user_bss_start);
     PROVIDE(_user_bss_eaddr = user_bss_end);
     PROVIDE(_user_bss_lma = LOADADDR(.user_bss));
-    PROVIDE(_user_bss_end_lma = LOADADDR(.user_bss) + SIZEOF(.user_bss));
+    _user_bss_end_lma = LOADADDR(.user_bss) + SIZEOF(.user_bss);
     PROVIDE(_user_image_raw_end_lma = ALIGN(LOADADDR(.user_bss) + SIZEOF(.user_bss), PAGE_SIZE));
     PROVIDE(_user_image_end_lma = ALIGN(_user_image_raw_end_lma + IMAGE_TAIL_GUARD_SIZE, PAGE_SIZE));
+    _image_size = _user_image_end_lma - LOAD_ADDR_START;
     PROVIDE(_user_image_end_lma_virt = KERNEL_START + _user_image_end_lma);
-    PROVIDE(_image_size = _user_image_end_lma - LOAD_ADDR_START);
     PROVIDE (_user_vma = _user_text_saddr);
     PROVIDE (_user_lma = _user_text_lma);
 
@@ -209,7 +210,7 @@ SECTIONS {
     }
 
     ASSERT(kernel_end_phys < _user_text_lma, "kernel reserved overlaps user image lma")
-    ASSERT(_user_image_end_lma <= 0x80000000, "kernel/user image exceeds supported RAM window")
+    ASSERT(_user_image_end_lma <= 0x60000000, "kernel/user image exceeds early boot RAM window")
     ASSERT(kernel_end <= 0xFFFFFFC100000000, "kernel image exceeds image VA region")
     ASSERT((__text >> 30) == ((kernel_end - 1) >> 30), "kernel image spans multiple boot PGD entries")
 }

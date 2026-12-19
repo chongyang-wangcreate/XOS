@@ -48,11 +48,12 @@
 #include "xos_vfs.h"
 #include "xos_block_dev.h"
 #include "path.h"
+#include "xos_mount.h"
 
 xmount_t *mount_cache_ptr = NULL;
 
 #define MAX_HASH_NR 1024
-#define MOUNT_CACHE_NR  256
+#define MOUNT_CACHE_NR  XOS_MOUNT_LIMIT
 
 dlist_t mount_hash_pool[MAX_HASH_NR];
 
@@ -153,16 +154,32 @@ void set_pwd(x_task_fs *fs, xmount_t *mnt,xdentry *dentry_cache)
 {
     printk(PT_RUN,"%s:%d,%lx\n\r",__FUNCTION__,__LINE__,(unsigned long)fs->curr_dentry_mount);
     xos_spinlock(&fs->lock);
+    xos_spinlock(&inode_lock);
+    if(dentry_cache){
+        dentry_cache->file_node->context_refs++;
+    }
+    if(fs->curr_dentry){
+        fs->curr_dentry->file_node->context_refs--;
+    }
     fs->curr_dentry_mount = mnt;
     fs->curr_dentry = dentry_cache;
+    xos_unspinlock(&inode_lock);
     xos_unspinlock(&fs->lock);
 }
 
 void set_root(x_task_fs *fs, xmount_t *mnt,xdentry *dentry_cache)
 {
     xos_spinlock(&fs->lock);
+    xos_spinlock(&inode_lock);
+    if(dentry_cache){
+        dentry_cache->file_node->context_refs++;
+    }
+    if(fs->root_dentry){
+        fs->root_dentry->file_node->context_refs--;
+    }
     fs->root_dentry_mount = mnt;
     fs->root_dentry = dentry_cache;
+    xos_unspinlock(&inode_lock);
     xos_unspinlock(&fs->lock);
 }
 
@@ -623,14 +640,18 @@ int do_mount_at(const char *fs_name,int flags,char *mount_path,char *dev_name,vo
             4. 父子文件系统关联
         */
         
-        if (flags & MS_NOSUID)
+        if (flags & MS_NOSUID){
                 mnt_flags |= MNT_NOSUID;
-        if (flags & MS_NODEV)
+        }
+        if (flags & MS_NODEV){
                 mnt_flags |= MNT_NODEV;
-        if (flags & MS_NOEXEC)
+        }
+        if (flags & MS_NOEXEC){
                mnt_flags |= MNT_NOEXEC;
-        if (flags & MS_RDONLY)
+        }
+        if (flags & MS_RDONLY){
                mnt_flags |= MNT_READONLY;
+        }
         
         ret = resolve_path(mount_path, LOOKUP_FOLLOW,  &look_path);
         if (ret < 0) {

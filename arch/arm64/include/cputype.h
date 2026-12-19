@@ -121,8 +121,9 @@ static inline bool
 is_midr_in_range_list(u32 midr, struct midr_range const *ranges)
 {
 	while (ranges->model)
-		if (is_midr_in_range(midr, ranges++))
+		if (is_midr_in_range(midr, ranges++)){
 			return true;
+		}
 	return false;
 }
 

@@ -29,12 +29,12 @@ CFLAGS := \
     -I. -g \
     -I./mm \
     -I./include \
-    -I./include/fsh \
+    -I./include/fs \
     -I./kernel/include \
     -I./arch/arm64/include \
     -I./drivers/include \
     -I./lib \
-    -I./fs \
+    -I./fs/include \
     -I./usr/libc/include/ \
     -I./usr \
     -MMD -MP
@@ -81,12 +81,12 @@ TOBJS = \
     init/init.o
 
 DEV_OBJ = \
-    device/uart.o \
-    device/xos_dev.o
+    drivers/serial/uart.o \
+    drivers/base/device.o
 
 DRIV_OBJ = \
-    drivers/xos_bus.o \
-    drivers/xos_driver.o \
+    drivers/base/bus.o \
+    drivers/base/driver.o \
     drivers/base/platform.o\
     drivers/console/console.o \
     drivers/block/xos_partition.o \
@@ -141,28 +141,28 @@ KERNEL_OBJ = \
     kernel/dtb_reserved.o
 
 FS_OBJ = \
-    fs/mount.o\
-    fs/xdentry.o\
-    fs/xnode.o\
-    fs/xos_fs_types.o\
-    fs/xos_ramfs.o\
+    fs/vfs/path/mount.o\
+    fs/vfs/core/xdentry.o\
+    fs/vfs/core/xnode.o\
+    fs/vfs/core/xos_fs_types.o\
+    fs/ramfs/xos_ramfs.o\
     fs/tmpfs/xos_tmpfs.o\
-    fs/xos_vfs.o\
-    fs/xos_char_dev.o\
-    fs/xos_block_dev.o\
-    fs/xos_file.o \
-    fs/xos_devfs.o \
+    fs/vfs/core/xos_vfs.o\
+    fs/dev/xos_char_dev.o\
+    fs/dev/xos_block_dev.o\
+    fs/vfs/core/xos_file.o \
+    fs/devfs/xos_devfs.o \
     fs/ext4/xos_ext4.o \
-    fs/readdir.o\
-    fs/stat.o\
-    fs/sysfs/sys_mkdir.o\
-    fs/sysfs/sys_mknod.o\
-    fs/sysfs/sys_open.o\
-    fs/sysfs/sys_read.o\
-    fs/sysfs/sys_write.o\
-    fs/sysfs/sys_getcwd.o\
-    fs/sysfs/sys_chdir.o \
-    fs/sysfs/sys_exec.o
+    fs/vfs/io/readdir.o\
+    fs/vfs/io/stat.o\
+    fs/vfs/syscalls/sys_mkdir.o\
+    fs/vfs/syscalls/sys_mknod.o\
+    fs/vfs/syscalls/sys_open.o\
+    fs/vfs/syscalls/sys_read.o\
+    fs/vfs/syscalls/sys_write.o\
+    fs/vfs/syscalls/sys_getcwd.o\
+    fs/vfs/syscalls/sys_chdir.o \
+    fs/vfs/syscalls/sys_exec.o
 
 USER_OBJ = \
     usr/stdlib.o \
@@ -199,8 +199,14 @@ DEPS = $(addprefix $(OUT)/,$(OBJS:.o=.d))
 
 all: kernel.elf
 
-kernel.elf: $(addprefix $(OUT)/,$(KERN_OBJS)) arch/arm64/kernel_lds.ld
-	$(call LINK_BIN, arch/arm64/kernel_lds.ld, kernel.elf, \
+$(OUT)/kernel.lds: arch/arm64/kernel_lds.ld Makefile include/platform_config.h soc/qemu/virt.h soc/rockchip/rk3568.h
+	@mkdir -p $(@D)
+	printf 'XOS_KERNEL_LOAD = SOC_KERNEL_LOAD;\n' | $(CC) $(CPPFLAGS) -E -P -x c -I. -Iinclude -include platform_config.h - -o $@.config
+	cat $@.config > $@
+	sed 's|output/|$(OUT)/|g' $< >> $@
+
+kernel.elf: $(addprefix $(OUT)/,$(KERN_OBJS)) $(OUT)/kernel.lds
+	$(call LINK_BIN, $(OUT)/kernel.lds, kernel.elf, \
 		$(addprefix $(OUT)/,$(KERN_OBJS)), \
 	    )
 	$(OBJDUMP) -S kernel.elf > kernel.asm

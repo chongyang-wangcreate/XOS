@@ -1,6 +1,12 @@
 #ifndef __PATH_H__
 #define __PATH_H__
 
+struct xos_dentry;
+struct xos_mount_desc;
+int xos_path_snapshot(struct xos_dentry *entry, struct xos_mount_desc *mount,
+                       struct xos_dentry *root, struct xos_mount_desc *root_mount,
+                       char *path, unsigned int size);
+
 
 /*
     linux kernel define

@@ -106,7 +106,7 @@ typedef struct xos_mount_desc{
     dlist_t hash_list; /**/
     xsuperblock *x_super; /*文件系统超级块*/
     xos_spinlock_t mnt_lock;
-    int alloc_count;
+    int alloc_count; /* 缓存槽位占用标记，仅由挂载分配/释放管理，路径遍历不得改动。 */
     int ref_count;
     int mnt_flags;
 }xmount_t;
@@ -136,5 +136,8 @@ extern int mount_rootfs(const char *fs_name,int mode,char *mount_path,char *dev_
 extern int do_mount(const char *fs_name,int mode,char *mount_path,char *dev_name,void *data);
 extern void xos_mount_put_superblock(xsuperblock *super);
 extern xmount_t *lookup_mnt(xmount_t *mnt, xdentry *filenode_cache);
+extern void set_root(x_task_fs *fs, xmount_t *mnt, xdentry *dentry_cache);
+struct xos_mount_info;
+int do_sys_getmountinfo(unsigned int index, struct xos_mount_info *info, unsigned int size);
 extern  void set_pwd(x_task_fs *fs, xmount_t *mnt,xdentry *dentry_cache);
 #endif

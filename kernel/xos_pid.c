@@ -27,35 +27,47 @@
 #define MAX_PID 65535
 #define PID_SEG_SIZE 64
 #define PID_MAP_SIZE ((MAX_PID + 1 + PID_SEG_SIZE - 1) / PID_SEG_SIZE)
+#define PID_SUMMARY_SIZE ((PID_MAP_SIZE + PID_SEG_SIZE - 1) / PID_SEG_SIZE)
 
 typedef struct {
     int next_pid;
     xos_spinlock_t lock;
     uint64 used_pids[PID_MAP_SIZE];
+    /* One bit per segment: set means the segment has at least one free PID. */
+    uint64 free_segments[PID_SUMMARY_SIZE];
 } pid_desc_t;
 
 static pid_desc_t pid_state;
 
 static void pid_mark_used(int pid)
 {
-    pid_state.used_pids[pid / PID_SEG_SIZE] |= 1ULL << (pid % PID_SEG_SIZE);
+    int segment = pid / PID_SEG_SIZE;
+
+    pid_state.used_pids[segment] |= 1ULL << (pid % PID_SEG_SIZE);
+    if (pid_state.used_pids[segment] == ~0ULL) {
+        pid_state.free_segments[segment / PID_SEG_SIZE] &=
+            ~(1ULL << (segment % PID_SEG_SIZE));
+    }
 }
 
 static void pid_mark_free(int pid)
 {
-    pid_state.used_pids[pid / PID_SEG_SIZE] &= ~(1ULL << (pid % PID_SEG_SIZE));
+    int segment = pid / PID_SEG_SIZE;
+
+    pid_state.used_pids[segment] &= ~(1ULL << (pid % PID_SEG_SIZE));
+    pid_state.free_segments[segment / PID_SEG_SIZE] |=
+        1ULL << (segment % PID_SEG_SIZE);
 }
 
 /*
- * Return the first zero bit in a 64-bit word.
+ * Return the first set bit in a 64-bit word.
  *
- * The caller checks that at least one zero bit exists.  Narrowing the
+ * The caller checks that at least one set bit exists. Narrowing the
  * non-zero value from 64 bits to 32, 16, 8, 4, 2 and 1 bits avoids a
  * per-bit loop while keeping this independent of compiler builtins.
  */
-static int pid_find_free_bit(uint64 value)
+static int pid_find_first_set_bit(uint64 available)
 {
-    uint64 available = ~value;
     int bit = 0;
 
     if ((available & 0xffffffffUL) == 0) {
@@ -101,7 +113,7 @@ static int pid_alloc_from_segment(int segment, uint64 used,
         return -1;
     }
 
-    bit = pid_find_free_bit(used);
+    bit = pid_find_first_set_bit(available);
     pid = segment * PID_SEG_SIZE + bit;
     if (pid <= 0 || pid > last_pid) {
         return -1;
@@ -117,6 +129,7 @@ void pid_init(void)
     xos_spinlock_init(&pid_state.lock);
     pid_state.next_pid = 1;
     pid_mark_used(0);
+    memset(pid_state.free_segments, 0xff, sizeof(pid_state.free_segments));
 }
 
 int alloc_pid(void)
@@ -125,7 +138,7 @@ int alloc_pid(void)
     int start_pid;
     int start_seg;
     int start_bit;
-    int seg_offset;
+    int summary_offset;
     int pid;
 
     flags = xos_spin_lock_irqsave(&pid_state.lock);
@@ -136,21 +149,54 @@ int alloc_pid(void)
     start_seg = start_pid / PID_SEG_SIZE;
     start_bit = start_pid % PID_SEG_SIZE;
 
-    /*
-     * Search one 64-bit bitmap segment .  A full segment is
-     * skipped immediately; pid_find_free_bit() then narrows down the
-     * first available PID in the selected segment.
-     */
-    for(seg_offset = 0; seg_offset < PID_MAP_SIZE; seg_offset++){
-        int seg = (start_seg + seg_offset) % PID_MAP_SIZE;
-        int first_bit = seg_offset == 0 ? start_bit : 0;
 
-        pid = pid_alloc_from_segment(seg, pid_state.used_pids[seg],
-                                     first_bit, MAX_PID);
-        if(pid > 0){
-            pid_state.next_pid = pid + 1;
-            xos_spin_unlock_irqrestore(&pid_state.lock, flags);
-            return pid;
+    for(summary_offset = 0; summary_offset < PID_SUMMARY_SIZE; summary_offset++){
+        int summary = (start_seg / PID_SEG_SIZE + summary_offset) % PID_SUMMARY_SIZE;
+        uint64 candidates = pid_state.free_segments[summary];
+
+        if (summary_offset == 0) {
+            int bit = start_seg % PID_SEG_SIZE;
+            candidates &= ~((1ULL << bit) - 1);
+        }
+        while (candidates != 0) {
+            int bit = pid_find_first_set_bit(candidates);
+            int seg = summary * PID_SEG_SIZE + bit;
+            int first_bit = seg == start_seg ? start_bit : 0;
+
+            if (seg < PID_MAP_SIZE) {
+                pid = pid_alloc_from_segment(seg, pid_state.used_pids[seg],
+                                             first_bit, MAX_PID);
+                if (pid > 0) {
+                    pid_state.next_pid = pid + 1;
+                    xos_spin_unlock_irqrestore(&pid_state.lock, flags);
+                    return pid;
+                }
+            }
+            candidates &= ~(1ULL << bit);
+        }
+    }
+
+    /* Complete the circular search through segments before start_seg in its
+     * summary word. The start segment's lower bits are handled below. */
+    {
+        int summary = start_seg / PID_SEG_SIZE;
+        uint64 candidates = pid_state.free_segments[summary] &
+                            ((1ULL << (start_seg % PID_SEG_SIZE)) - 1);
+
+        while (candidates != 0) {
+            int bit = pid_find_first_set_bit(candidates);
+            int seg = summary * PID_SEG_SIZE + bit;
+
+            if (seg < PID_MAP_SIZE) {
+                pid = pid_alloc_from_segment(seg, pid_state.used_pids[seg],
+                                             0, start_pid - 1);
+                if (pid > 0) {
+                    pid_state.next_pid = pid + 1;
+                    xos_spin_unlock_irqrestore(&pid_state.lock, flags);
+                    return pid;
+                }
+            }
+            candidates &= ~(1ULL << bit);
         }
     }
 

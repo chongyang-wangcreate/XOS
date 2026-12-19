@@ -102,6 +102,7 @@ extern int real_lookup_path(char *mount_path, lookup_path_t *look_path);
 //extern void switch_to_parent_dir(xmount_t **mnt, xdentry **dentry_cache);
 extern void travel_parent_dir(xmount_t **mnt, xdentry **dentry_cache);
 extern void free_cache_xinode(xinode  * new_node);
+extern int init_node_cache_space(struct address_space *space, xinode *node);
 extern void switch_to_parent_dir(lookup_path_t *look_path);
 
 

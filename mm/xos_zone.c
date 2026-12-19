@@ -148,7 +148,7 @@ uint64 xos_zone_linear_map_end(void)
 
 #ifdef CONFIG_SMP_TEST
 /*
- * 按真实 PFN 扫描 RAM，而非按 zone 跨度猜测保留状态。
+ * 根据真实 PFN 扫描 RAM，而非按 zone 跨度猜测保留状态。
  * 不访问物理页内容，no-map/固件页只检查其描述符；伙伴耗尽测试后仍须保持 reserved。
  */
 static int ram_pages_selftest(void)
@@ -206,7 +206,7 @@ static int ram_pages_selftest(void)
  * 在缓存与多核启动前耗尽再归还每个 zone，验证所有区间确实参与分配。
  * 自检只使用描述符，不触碰用户页内容，且在结束前恢复全部空闲链表。
  */
-int xos_zone_selftest(void)
+int xos_zone_test(void)
 {
     xos_zone_t *zones[ZONE_MAX] = {&zone_dma, &zone_normal, &zone_user};
     uint64 total_pages = 0;

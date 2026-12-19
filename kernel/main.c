@@ -175,8 +175,6 @@ void start_init(char *array)
     xos_process_selftest();
 #endif
 
-
-   // process_create();
     while(1){
         child_pid = process_create();
         if(child_pid < 0){
@@ -245,7 +243,7 @@ void kernel_init (uint64 dtb_phys)
         printk(PT_ERROR, "zone initialization failed\n");
     }
 #ifdef CONFIG_SMP_TEST
-    if(xos_zone_selftest() < 0){
+    if(xos_zone_test() < 0){
         return;
     }
 #endif

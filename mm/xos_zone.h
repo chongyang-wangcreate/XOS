@@ -169,7 +169,7 @@ extern xos_page_t *xos_get_page(xos_zone_t *zone,int order);
 extern int  xos_free_pages(xos_zone_t *zone,xos_page_t *page,int order);
 extern void mem_init();
 extern int xos_zone_init(void);
-int xos_zone_selftest(void);
+int xos_zone_test(void);
 extern const xos_zone_layout_t *xos_get_zone_layouts(int *count);
 extern uint64 xos_zone_linear_map_start(void);
 extern uint64 xos_zone_linear_map_end(void);

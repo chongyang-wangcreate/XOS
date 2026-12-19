@@ -210,6 +210,9 @@ typedef struct xos_inode_ops{
     int (*create) (struct xos_inode *,struct xos_dentry *,int, struct fs_path_lookup *);
     int (*mkdir) (struct xos_inode *,struct xos_dentry *,int);
     int (*rmdir) (struct xos_inode *,struct xos_dentry *);
+    int (*unlink) (struct xos_inode *,struct xos_dentry *);
+    int (*rename)(struct xos_dentry *, struct xos_dentry *, struct xos_dentry *,
+                  const path_name_t *);
     int (*mknod) (struct xos_inode *,struct xos_dentry *,int,devno_t);
     struct xos_dentry * (*lookup) (struct xos_inode *,struct xos_dentry *, struct fs_path_lookup *);
     int (*follow_link) (struct xos_dentry *, struct fs_path_lookup *);
@@ -222,16 +225,17 @@ typedef struct xos_inode_ops{
 typedef int (*filldir_t)(void *, const char *, int, long, uint64_t, unsigned int);
 
 
-struct iovec;
-struct xos_poll_table;
 struct kstat;
+struct xos_poll_table;
+struct iovec;
 
 typedef struct xos_file_ops{
     int (*open) (struct xos_inode *, struct file *);
     int (*release) (struct xos_inode *, struct file *);
-    long (*read) (struct file *, char *, size_t, long *);
+    /* 读写回调只更新传入的偏移；定位 I/O 传入局部变量，不得额外改写 f_pos。 */
+    long (*read) (struct file *, char  *, size_t, long *);
     long (*read_kernel) (struct file *, char *, size_t, long *);
-    long (*write) (struct file *, const char *, size_t, long *);
+    long (*write) (struct file *, const char  *, size_t, long *);
     long (*readv)(struct file *, const struct iovec *, int, size_t);
     long (*writev)(struct file *, const struct iovec *, int, size_t);
     int (*readdir) (struct file *, void *, filldir_t);
@@ -300,6 +304,7 @@ typedef struct xos_inode{
     u32 gid;
     u32 link_cnt;
     u32 unlinked;
+    u32 context_refs;
     u32 devno; /*如果是设备文件的话需要设备号*/
     xcdev_t *chardev;/*如果inode 属于字符设备文件，还需要定义一个字符设备描述符关联,设备文件相关联*/
     /*如果inode 描述块设备还需定义块设备描述符想关联*/
