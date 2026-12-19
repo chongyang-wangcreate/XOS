@@ -3,6 +3,7 @@
 
 #include "list.h"
 #define PAGE_SHIFT 12
+#define XOS_PAGE_SIZE (1UL << PAGE_SHIFT)
 
 /*
     20240427：PM:14:51

@@ -1,6 +1,7 @@
 #ifndef __MEM_LAYOUT_H__
 #define __MEM_LAYOUT_H__
 
+#include "address_layout.h"
 #include "platform_config.h"
 
 
@@ -34,27 +35,14 @@ TTBR1_EL1 → L1内核页表 (l1_kernel_pgt) -> L2内核页表0 (l2_kernel_pgt0)
 TTBR0_EL1 → L1用户页表 (l1upgt) -> L2用户页表 (l2upgt)
 
 ********************************************************/
-/* 内核虚拟地址起始 */
-#define VA_LINEAR_BASE       0xFFFFFF8000000000ULL
-#define VA_LINEAR_END        0xFFFFFFC000000000ULL
-#define VA_KERNEL_IMAGE_BASE 0xFFFFFFC000000000ULL
-#define VA_KERNEL_IMAGE_END  0xFFFFFFC100000000ULL
-#define VA_VMALLOC_START     VA_KERNEL_IMAGE_END
-#define VA_VMALLOC_END       0xFFFFFFFE00000000ULL
-#define VA_IO_BASE           0xFFFFFFFE00000000ULL
-#define VA_IO_END            0xFFFFFFFF00000000ULL
-#define VA_FIXMAP_START      0xFFFFFFFF00000000ULL
-#define VA_KERNEL_START      VA_KERNEL_IMAGE_BASE
-
-/* 物理内存布局（基于QEMU virt 1GB内存） */
-#define PHYS_MEM_START       0x40000000UL  /* 1GB内存起始 */
-#define PHYS_MEM_SIZE        (1UL * 1024 * 1024 * 1024)  /* 1GB */
+#define PHYS_MEM_START       ((unsigned long)SOC_PHYS_MEM_BASE)
+#define PHYS_MEM_SIZE        ((unsigned long)SOC_PHYS_MEM_SIZE)
 #define PHYS_MEM_END         (PHYS_MEM_START + PHYS_MEM_SIZE - 1)
 
 /* ========== 已分配区域（不能被zone管理）========== */
 
 /* 1. 内核镜像区域 */
-#define KERNEL_LOAD_START    0x40010000
+#define KERNEL_LOAD_START    SOC_KERNEL_LOAD
 #define KERNEL_LOAD_END      (KERNEL_LOAD_START + 0x200000)  /* 假设内核最大2MB */
 
 
@@ -132,9 +120,9 @@ extern uint8_t _user_image_end_lma_virt[];
 */
 
 
-#define MEM_PHY_START      0x40000000UL //0x40000000UL
+#define MEM_PHY_START      PHYS_MEM_START
 #define PHY_STOP        (MEM_PHY_START + RAM_SIZE)
-#define RAM_SIZE         (1UL*1024*1024*1024)
+#define RAM_SIZE         PHYS_MEM_SIZE
 
 #define PHY_TMP_MAP_END         ( MEM_PHY_START + RAM_SIZE)
 
@@ -153,18 +141,36 @@ extern uint8_t _user_image_end_lma_virt[];
 
 
 
-#define LINEAR_P2V_UL(x) ((unsigned long)(x) + (uint64)VA_LINEAR_BASE)
+/*
+ * 运行时 RAM 上限由线性地址区域容量决定，不能再用平台默认 RAM 大小截断。
+ * 当前起点仍采用平台启动基址；启动镜像和 DTB 的早期映射约束单独保留。
+ * 线性区为 256 GiB，小于当前 TCR 的 40 位物理寻址范围，末端不能越入镜像别名。
+ */
+#define LINEAR_PHYS_START     PHYS_MEM_START
+#define LINEAR_PHYS_LIMIT     (VA_LINEAR_END - VA_LINEAR_BASE)
+#if 0
+/*
+ * 原固定窗口保留对照；平台默认容量不再是运行时线性地址分类的上限。
+ */
+#define LINEAR_MAP_VIRT_START (LINEAR_VA_OFFSET + PHYS_MEM_START)
+#define LINEAR_MAP_VIRT_END   (LINEAR_MAP_VIRT_START + PHYS_MEM_SIZE)
+#else
+#define LINEAR_MAP_VIRT_START (LINEAR_VA_OFFSET + LINEAR_PHYS_START)
+#define LINEAR_MAP_VIRT_END   VA_LINEAR_END
+#endif
+
+#define LINEAR_P2V_UL(x) ((unsigned long)(x) + (unsigned long)LINEAR_VA_OFFSET)
 #define LINEAR_P2V(x)   ((void*)LINEAR_P2V_UL(x))
 
-#define LINEAR_V2P_UL(x) (((unsigned long)(x)) - (unsigned long)VA_LINEAR_BASE)
+#define LINEAR_V2P_UL(x) ((unsigned long)(x) - (unsigned long)LINEAR_VA_OFFSET)
 #define LINEAR_V2P(x)    ((void*)LINEAR_V2P_UL(x))
 
 #define V2P(a) LINEAR_V2P_UL(a)
 #define P2V(a) LINEAR_P2V(a)
 
-#define KERNEL_IMAGE_V2P(x) ((uint64)(x) - VA_KERNEL_IMAGE_BASE)
-#define KERNEL_IMAGE_P2V(x) ((void *)((uint64)(x) + VA_KERNEL_IMAGE_BASE))
-#define IO_P2V_UL(x) ((uint64)(x) + VA_IO_BASE)
+#define KERNEL_IMAGE_V2P(x) ((uint64)(x) - KERNEL_IMAGE_VA_OFFSET)
+#define KERNEL_IMAGE_P2V(x) ((void *)((uint64)(x) + KERNEL_IMAGE_VA_OFFSET))
+#define IO_P2V_UL(x) ((uint64)(x) + IO_VA_OFFSET)
 #define IO_P2V(x) ((void *)IO_P2V_UL(x))
 
 #define XOS_FIXMAP_SLOTS   32

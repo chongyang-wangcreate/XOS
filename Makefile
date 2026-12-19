@@ -102,7 +102,9 @@ MM_OBJ = \
     mm/phy_mem.o\
     mm/xos_page.o\
     mm/xos_zone.o\
-    mm/xos_cache.o
+    mm/xos_cache.o \
+    mm/zone_layout.o \
+    mm/buddy.o
 
 KERNEL_OBJ = \
     kernel/spinlock.o\
@@ -133,7 +135,10 @@ KERNEL_OBJ = \
     kernel/device_tree.o \
     soc/core.o \
     kernel/cpu_topology.o \
-    kernel/memblock.o
+    kernel/memblock.o \
+    kernel/memblock_region.o \
+    kernel/dtb_memory.o \
+    kernel/dtb_reserved.o
 
 FS_OBJ = \
     fs/mount.o\

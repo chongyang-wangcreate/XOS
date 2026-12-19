@@ -145,15 +145,37 @@ static xos_zone_t *xos_get_zone_by_pa(uint64 pa, xos_page_t **page_out)
     for (i = 0; i < ZONE_MAX; i++) {
         xos_zone_t *zone = zones[i];
 
+#if 0
+        /*
+         * 旧平坦模型先按 zone 跨度定位，再检查空洞描述符的保留标志。
+         * sparse 不再为这些空洞建立描述符，不能使用该数组偏移。
+         */
         if (zone->z_vmempage == NULL || zone->z_pfn_cnt == 0) {
             continue;
         }
         if (pfn >= zone->start_pfn && pfn <= zone->end_pfn) {
+            xos_page_t *page = zone->z_vmempage + (pfn - zone->start_pfn);
+            if(page->idle_flags == XOS_PAGE_RESERVED){
+                return NULL;
+            }
             if (page_out != NULL) {
-                *page_out = zone->z_vmempage + (pfn - zone->start_pfn);
+                *page_out = page;
             }
             return zone;
         }
+#else
+        /*
+         * sparse 查找只有实际存在的物理页才返回描述符，空洞直接跳过。
+         * 此处仅定位页面，引用计数和释放仍由后续 zone 锁保护。
+         */
+        xos_page_t *page = xos_zone_pfn_to_page(zone, pfn);
+        if (page != NULL) {
+            if (page_out != NULL) {
+                *page_out = page;
+            }
+            return zone;
+        }
+#endif
     }
 
     return NULL;

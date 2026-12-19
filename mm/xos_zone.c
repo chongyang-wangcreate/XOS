@@ -19,582 +19,254 @@
 
 ********************************************************/
 
-/*
-
-    后续xos_get_page()第一个入参改成mode ,选择不同的mode ,会选择不同的zone 区域
-
-2024.11.22 20:21
-   zone.c 描述不应该存在budy 相关的大量定义，排版太乱需要重新做整理
-    
-*/
-
-
-/*
-    后续可以扩展成多个不同的zone 区域
-*/
-
-
 #include "types.h"
-#include "list.h"
-#include "spinlock.h"
-#include "bit_map.h"
-#include "xos_mutex.h"
-#include "mount.h"
-#include "fs.h"
-#include "xos_cache.h"
-#include "xos_kern_def.h"
-#include "mem_layout.h"
-#include "xos_page.h"
-#include "printk.h"
 #include "xos_zone.h"
-#include "spinlock.h"
-#include "uart.h"
-#include "memblock.h"
+#include "printk.h"
 
-#define NORMAL_PAGE_SIZE (1 << 12)
-#define BUDDY_ALIGN  (1UL << (PAGE_SHIFT + MAX_ORDER - 1))
-
-/* Zone 全局变量 */
 xos_zone_t zone_normal = {0};
 xos_zone_t zone_user = {0};
 xos_zone_t zone_dma = {0};
-xos_zone_t zone_areas[ZONE_MAX];
-static uint64 g_zone_linear_map_start;
-static uint64 g_zone_linear_map_end;
 int g_zone_layout_set_done;
 
-static xos_zone_layout_t  zone_layouts[ZONE_MAX] = {
+static xos_zone_plan_t zone_plan;
+static int page_descriptors_ready;
 
-    {
-        .zone_id = ZONE_DMA,
-        .name = "dma",
-        .page_array = NULL,
-        .page_array_end = NULL,
-
-    },
-    {
-        .zone_id = ZONE_KERNEL,
-        .name = "kernel",
-        .page_array = NULL,
-        .page_array_end = NULL,
-
-    },
-    {
-        .zone_id = ZONE_USER,
-        .name = "user",
-        .page_array = NULL,
-        .page_array_end = NULL,
-
-    },
-};
-
-uint64 xos_get_zone_page_counts(const xos_zone_layout_t *layout)
+/*
+ * 全 RAM 目录允许反查保留页；不读取外来指针中的字段，避免非法解引用。
+ * 规划完成不代表描述符已经可访问，只有初始化全部成功后才公开查询接口。
+ */
+uint64 xos_page_to_pfn(const xos_page_t *page)
 {
-    return ((uint64)layout->page_array_end - (uint64)layout->page_array) / sizeof(xos_page_t);
-
+    if(!page_descriptors_ready){
+        return XOS_INVALID_PFN;
+    }
+    return xos_mem_sections_page_to_pfn(zone_plan.ram_sections,
+                                       zone_plan.ram_section_count, page);
 }
 
-/*static void xos_build_zone_layout(void)
+xos_page_t *xos_pfn_to_page(uint64 pfn)
 {
-    uint64 start = ZONE_KERNEL_START;
-    int i;
-    for(i = 0; i < ZONE_MAX ;i++){
-        zone_layouts[i].start = start;
-        zone_layouts[i].end = start + zone_layouts[i].size - 1;
-        start = zone_layouts[i].end + 1;
-
+    if(!page_descriptors_ready){
+        return NULL;
     }
+    return xos_mem_sections_pfn_to_page(zone_plan.ram_sections,
+                                       zone_plan.ram_section_count, pfn);
+}
 
-}*/
+const xos_zone_plan_t *xos_get_zone_plan(void)
+{
+    return g_zone_layout_set_done ? &zone_plan : NULL;
+}
 
 const xos_zone_layout_t *xos_get_zone_layouts(int *count)
 {
     if(count != NULL){
-        *count = ZONE_MAX;
+        *count = g_zone_layout_set_done ? ZONE_MAX : 0;
     }
-    return zone_layouts;
-
+    return g_zone_layout_set_done ? zone_plan.layouts : NULL;
 }
 
-static void xos_zone_reset_pages(xos_zone_t *zone,int zone_id)
-{
-    uint32_t i;
-    for(i = 0; i < zone->z_pfn_cnt ; i++){
-        zone->z_vmempage[i].idle_flags = 0;
-        zone->z_vmempage[i].order = -1;
-        zone->z_vmempage[i].zone_type = zone_id;
-        zone->z_vmempage[i].ref_cnt = 0;
-        list_init(&zone->z_vmempage[i].list);
-    }
-
-}
-
-static void xos_zone_bind(xos_zone_t *zone,const xos_zone_layout_t *layout)
-{
-    zone->z_pfn_cnt = layout->size >> PAGE_SHIFT;
-    zone->z_vm_cnt = zone->z_pfn_cnt;
-    zone->z_vmempage = layout->page_array;
-    zone->free_pages = 0;
-    zone->start_pfn = layout->start >> PAGE_SHIFT;
-    zone->end_pfn = layout->end >> PAGE_SHIFT;
-    xos_spinlock_init(&zone->slock);
-    xos_zone_reset_pages(zone,layout->zone_id);
-}
-/*
-    判断当前page 的伙伴是否空闲，如果空闲可以合并
-    1. 找到当前Page 的伙伴
-    2. 判断伙伴是否空闲
-*/
-static int xos_page_is_buddy_free(xos_page_t *page, uint8_t order)
-{
-    if((page->order == order)&&(page->idle_flags == 0)) /*当前阶次是否相同，页状态是否空闲*/
-        return 1;
-    return 0;
-}
-/*
-    释放page 到buddy 子系统
-    notice  
-*/
-
-static int xos_free_page_to_buddy(xos_zone_t *zone,xos_page_t *page,int order)
-{
-//    free_area_t *free_area;
-    xos_page_t *part_page;
-    unsigned long part_index;
-    uint32_t page_index = page - zone->z_vmempage;
-    /*
-        更新free_pages 个数，如果当前order = x,那么free_pages += (1 << order)
-        如果后续存在合并那么还会free_pages 还需要进行更改吗，不需要，free_pages 我统计的是空闲页的数量，
-        合并之后free_pages 值并不会变化
-    */
-    zone->free_pages += 1 << order; 
-
-/*
-    假如开始order 阶是0
-    page_index = 0 , 或是是 page_index = 1 ，假如page_index = 0 h和page_index = 1
-    都处于空闲状态，那么两个页可以合并成一个order = 1的页
-    下一个要循环查看的Page_index 就是两个伙伴相与的值，这时规律 
-    也就是order = 0 需要order++， 这时order = 1;
-
-    当前order = 1; 0-1 作为一个的的page,page->order = 1;
-    那么它的伙伴就是0 ^(1 << 1) = 2 它的伙伴就是2--3这一个页
-    为了简单起见，就是order = 1 阶次没有空闲的伙伴来合并，
-    while 循环会退出，将当前page 加入到order = 1 ,free_area[order].list
-    链表中
-    
-*/
-    while (order < MAX_ORDER - 1){
-
-//        free_area = zone->free_area + order;
-        part_index = page_index ^(1 << order);  //使用异或算法找伙伴,异或交换律 0 1是伙伴 2 3 也是伙伴
-        if(part_index >= zone->z_pfn_cnt){
-            break;
-        }
-        part_page = zone->z_vmempage + part_index;// 找到伙伴page
-        /*
-            判断part_page 是否空闲，伙伴是否，如果空闲可以向高阶合并,
-            当前page order 是否是当前order
-        */
-        if(!xos_page_is_buddy_free(part_page,order)){
-            /*
-                伙伴并不空闲，不能向更高阶合并，退出循环
-            */
-            break;
-        }
-        /*
-            伙伴空闲，可以向上合并成更高阶，当前阶次链表空闲节点数量减少1
-        */
-        zone->free_area[order].node_nfree--;
-        /*
-            将当前节点从当前阶次链表中删除
-            这个分析有误，当时卡了几个消息，从链表中删除的应该是伙伴节点
-            当前节点并不在链表中如果删除出现错误。
-        */
-        list_del(&part_page->list); 
-        part_page->order = -1;
-        page_index &= part_index; //伙伴相与，确定下一个page_index位置
-
-        order++; //阶次增加1
-        
-        
-    }
-   
-    page = zone->z_vmempage + page_index;
-//    printk("%s:%d,zone->z_pfn_cnt=%d,page_index=%d,order=%d\n\r",__FUNCTION__,__LINE__,zone->z_pfn_cnt,page_index,order);
-    /*
-        我举得例子page_index 还是0，但是page0 page1 进行了合并
-        所以page order 值变成高阶
-    */
-    page->order = order;
-    page->idle_flags = 0;
-    page->ref_cnt = 0;
-    list_add_back(&page->list,&zone->free_area[order].free_list);
-    zone->free_area[order].node_nfree++;  /*当前阶次空闲块数量加1 ，主要这里的node_free 统计的可不是页的数量*/
-
-    return 0;
-}
-
-/*
-    后续去掉讨厌的zone 参数 20240608
-*/
-int  xos_free_pages(xos_zone_t *zone,xos_page_t *page,int order)
-{
-    /*
-        内存分配器属于共享资源，可能存在竞争冲突，所以使用前应当加锁
-        使用后要解锁，锁实现完内存管理之后再实现自旋锁
-        xos_spinlock
-        xos_free_page_to_buddy();
-        xos_spinunlock
-    */
-    return xos_free_page_to_buddy(zone,page,order);
-}
-/*
-    在思维不清晰的时候画图是个非常好的方法
-    page 描述图order = 3
-    我现在要从page->order = 3 拆分成page->order = 0 并且返还给调用者，其它的加入合适的Order 链表
-    ----|-----|----|-----|-----|----|----|-----|
-
-    ----|-----|----|-----|-----|----|----|-----|
-    
- page->order = 2            page->order= 2
-    ----|-----|----|-----|  ---|----|----|-----|
-
-    ----|-----|----|-----|  ---|----|----|-----|
-    一部分加入order 链表一部分继续拆分
-                                page->order = 1
-                           ----|----|  ---|----|
-                                        page->order = 0
-
-                                       ---|  --|
-     
-*/
-xos_page_t *xos_split_page(xos_zone_t *zone,xos_page_t *page,int cur_order,int high_order)
-{
-    /*
-        每次拆分order 下降1阶次
-        需要加锁
-    */
-    xos_page_t *tmp_page;
-    while(cur_order < high_order){
-       
-        high_order--;
-        page->order--;
-        tmp_page = page+(1<<high_order); //后半部分
-        tmp_page->order = high_order;
-        tmp_page->idle_flags = 0;
-        tmp_page->ref_cnt = 0;
-        list_add_back(&tmp_page->list, &zone->free_area[high_order].free_list);
-        zone->free_area[high_order].node_nfree++;
-    }
-    page->idle_flags = 1;
-    page->ref_cnt++;
-    return page;
-}
-xos_page_t *xos_get_page(xos_zone_t *zone,int order)
-{
-    /*
-        先查找本order ，从free_list 查看链表是否为空，为空证明本order 没有空闲，无法从本order 分配内存
-        需要从更改级别order 查找，拆分
-    */
-    int org_order = order;
-    int high_order;
-    dlist_t *tmp_list;
-    xos_page_t *tmp_page;
-    while(zone->free_area[order].free_list.next == &zone->free_area[order].free_list){
-        /*
-            遍历Order 先找到最接近order
-        */
-        if(order == MAX_ORDER - 1){
-            return NULL;
-        }
-        order++;
-
-    }
-    high_order = order;
-    tmp_list = zone->free_area[high_order].free_list.next; //获取第一个节点
-    tmp_page = list_entry(tmp_list, xos_page_t, list);
-    list_del(tmp_list);//脱链
-    zone->free_area[high_order].node_nfree--;
-    /*
-        拆分当前page,并且将拆分后的Page加入匹配的free_area[order]链表
-    */
-    return xos_split_page(zone ,tmp_page,org_order,high_order); 
-}
-
-int xos_insert_to_buddy(xos_zone_t *zone)
-{
-    int32_t i = 0;
-    uint32_t page_index = 0;
-    uint32_t remain;
-    int order;
-//  int max_pfn_cnt;   
-
-    xos_page_t* v_page_buf = zone->z_vmempage;
-
-    for (i = 0 ;i< MAX_ORDER; i++)
-        list_init(&zone->free_area[i].free_list);
-
-    zone->free_pages = 0;
-    /*
-        初始化 buddy 时不能逐页调用 free 路径，否则低地址页合并后，
-        后续页还会再次插入 free list，造成重复释放和链表破坏。
-        这里按当前 index 对齐和剩余页数切成最大可用阶。
-    */
-    while(page_index < zone->z_pfn_cnt){
-        remain = zone->z_pfn_cnt - page_index;
-        order = MAX_ORDER - 1;
-
-        while(order > 0){
-            if((remain >= (1U << order)) &&
-               ((page_index & ((1U << order) - 1)) == 0)){
-                break;
-            }
-            order--;
-        }
-
-        v_page_buf[page_index].order = order;
-        v_page_buf[page_index].idle_flags = 0;
-        v_page_buf[page_index].ref_cnt = 0;
-        list_add_back(&v_page_buf[page_index].list,
-                      &zone->free_area[order].free_list);
-        zone->free_area[order].node_nfree++;
-        zone->free_pages += 1U << order;
-        page_index += 1U << order;
-    }
-    return 0;
-
-}
-
-
-static uint64 xos_zone_desc_size(uint64 zone_size)
-{
-    uint64 pages = zone_size >> PAGE_SHIFT;
-
-    return ALIGN_UP(pages * sizeof(xos_page_t), PAGE_SIZE);
-}
-
-static void xos_split_zone_pool(uint64 pool_size, uint64 *want_size)
-{
-    uint64 dma_size;
-    uint64 kernel_size;
-    uint64 user_size;
-
-    pool_size = ALIGN_DOWN(pool_size, BUDDY_ALIGN);
-    dma_size = ALIGN_DOWN(pool_size >> 5, BUDDY_ALIGN);
-    kernel_size = ALIGN_DOWN(((pool_size - dma_size) * 3) / 5, BUDDY_ALIGN);
-    user_size = ALIGN_DOWN(pool_size - dma_size - kernel_size, BUDDY_ALIGN);
-
-    want_size[ZONE_DMA] = dma_size;
-    want_size[ZONE_KERNEL] = kernel_size;
-    want_size[ZONE_USER] = user_size;
-}
-
-static int xos_set_zone_layouts(void)
+int xos_zone_set(void)
 {
     xos_memblock_info_t *memblock = xos_memblock_get_info();
-    uint64 usable_start;
-    uint64 usable_end;
-    uint64 usable_size;
-    uint64 zone_pool_size;
-    uint64 desc_total;
-    uint64 old_desc_total;
-    uint64 desc_start;
-    uint64 desc_cursor;
-    uint64 desc_size[ZONE_MAX];
-    uint64 start;
-    uint64 want_size[ZONE_MAX];
-    int i;
-    int iter;
-
-    if(memblock == NULL || !memblock->vaild || memblock->usable.size == 0){
+    g_zone_layout_set_done = 0;
+    page_descriptors_ready = 0;
+    if(memblock == NULL || !memblock->vaild ||
+       xos_zone_plan_build_ram(&memblock->memory_banks, &memblock->available, &zone_plan) < 0){
+        printk(PT_ERROR, "cannot build multi-region zone layout\n");
         return -1;
-    }
-    usable_start = ALIGN_UP(memblock->usable.base,PAGE_SIZE);
-    usable_end = ALIGN_DOWN(memblock->usable.base + memblock->usable.size,PAGE_SIZE);
-    if(usable_end <= usable_start){
-        return -1;
-    }
-    usable_size = usable_end - usable_start;
-
-    for(i = 0; i < ZONE_MAX ;i++){
-        zone_layouts[i].start = 0;
-        zone_layouts[i].end = 0;
-        zone_layouts[i].size = 0;
-        zone_layouts[i].page_array = NULL;
-        zone_layouts[i].page_array_end = NULL;
-    }
-
-    desc_total = 0;
-    zone_pool_size = usable_size;
-    for(iter = 0; iter < 8; iter++){
-        old_desc_total = desc_total;
-
-        if(usable_size <= old_desc_total){
-            return -1;
-        }
-
-        zone_pool_size = usable_size - old_desc_total;
-        xos_split_zone_pool(zone_pool_size, want_size);
-
-        desc_total = 0;
-        for(i = 0; i < ZONE_MAX ;i++){
-            desc_size[i] = xos_zone_desc_size(want_size[i]);
-            desc_total += desc_size[i];
-        }
-
-        if(desc_total == old_desc_total){
-            break;
-        }
-    }
-
-    desc_total = ALIGN_UP(desc_total, PAGE_SIZE);
-    if(usable_size <= desc_total){
-        return -1;
-    }
-
-    desc_start = usable_start;
-    start = ALIGN_UP(desc_start + desc_total, BUDDY_ALIGN);
-    if(usable_end <= start){
-        return -1;
-    }
-
-    zone_pool_size = usable_end - start;
-    xos_split_zone_pool(zone_pool_size, want_size);
-
-    desc_total = 0;
-    for(i = 0; i < ZONE_MAX ;i++){
-        desc_size[i] = xos_zone_desc_size(want_size[i]);
-        desc_total += desc_size[i];
-    }
-
-    desc_cursor = desc_start;
-    for(i = 0; i < ZONE_MAX ;i++){
-        zone_layouts[i].page_array = (xos_page_t *)P2V(desc_cursor);
-        zone_layouts[i].page_array_end = (xos_page_t *)P2V(desc_cursor + desc_size[i]);
-        zone_layouts[i].start = start;
-        zone_layouts[i].size = want_size[i];
-        if(want_size[i] != 0){
-            zone_layouts[i].end = start + want_size[i] - 1;
-            start += want_size[i];
-        }else{
-            zone_layouts[i].end = start ? (start - 1) : 0;
-        }
-        desc_cursor += desc_size[i];
-    }
-
-    g_zone_linear_map_start = 0;
-    if(zone_layouts[ZONE_DMA].size != 0){
-        g_zone_linear_map_start = zone_layouts[ZONE_DMA].start;
-    }else if(zone_layouts[ZONE_KERNEL].size != 0){
-        g_zone_linear_map_start = zone_layouts[ZONE_KERNEL].start;
-    }
-    
-    for(i = ZONE_MAX -1 ;i >= 0; i--){
-        if(i != ZONE_USER && zone_layouts[i].size != 0){
-            g_zone_linear_map_end = zone_layouts[i].end;
-            break;
-        }
     }
     g_zone_layout_set_done = 1;
     return 0;
+}
 
+/*
+ * 页描述符的物理存储已由启动映射阶段映射完成，此处才能访问并初始化数组。
+ * 先将全部实际 RAM 标记为 reserved，再由各 zone 初始化其可分配子区间。
+ */
+int xos_zone_init(void)
+{
+    xos_zone_t *zones[ZONE_MAX] = {&zone_dma, &zone_normal, &zone_user};
+    int zone_id;
+    if(!g_zone_layout_set_done){
+        return -1;
+    }
+    page_descriptors_ready = 0;
+    xos_ram_pages_init(&zone_plan);
+    for(zone_id = 0; zone_id < ZONE_MAX; zone_id++){
+        xos_zone_t *zone = zones[zone_id];
+        const xos_zone_layout_t *layout = &zone_plan.layouts[zone_id];
+#if 0
+        /*
+         * 旧平坦模型按物理跨度建立整段数组，空洞也有描述符。
+         */
+        zone->z_pfn_cnt = layout->size >> PAGE_SHIFT;
+        zone->z_vmempage = layout->page_array;
+#else
+        /*
+         * sparse 的计数只包含实际管理页；section 目录引用启动规划的只读存储。
+         * 元数据已完成映射，绑定后伙伴初始化才能安全访问各段描述符。
+         */
+        zone->z_pfn_cnt = layout->available_pages;
+        zone->sections = layout->sections;
+        zone->section_count = layout->section_count;
+#endif
+        zone->start_pfn = layout->start >> PAGE_SHIFT;
+        zone->end_pfn = layout->end >> PAGE_SHIFT;
+        xos_spinlock_init(&zone->slock);
+        if(xos_buddy_init(zone, zone_id, &zone_plan.available) < 0 ||
+           zone->free_pages != layout->available_pages){
+            printk(PT_ERROR, "zone %s page count mismatch\n", layout->name);
+            return -1;
+        }
+        printk(PT_WARRING, "zone %s: 0x%lx - 0x%lx pages=%u span=%u\n",
+               layout->name, layout->start, layout->end + 1,
+               zone->free_pages, zone->end_pfn - zone->start_pfn + 1);
+    }
+    printk(PT_WARRING, "buddy managed=0x%lx metadata=0x%lx regions=%u\n",
+           zone_plan.managed_pages << PAGE_SHIFT, zone_plan.metadata_bytes,
+           zone_plan.available.count);
+    printk(PT_WARRING, "sparse sections=%u descriptors=%lu bytes=0x%lx\n",
+           zone_plan.section_count, zone_plan.described_pages,
+           zone_plan.described_pages * sizeof(xos_page_t));
+    printk(PT_WARRING, "sparse metadata_regions=%u\n", zone_plan.metadata_regions.count);
+    printk(PT_WARRING, "sparse ram_sections=%u reserved_pages=%lu\n",
+           zone_plan.ram_section_count, zone_plan.described_pages - zone_plan.managed_pages);
+    page_descriptors_ready = 1;
+    return 0;
 }
 
 uint64 xos_zone_linear_map_start(void)
 {
-    return g_zone_linear_map_start;
+    return zone_plan.layouts[ZONE_DMA].start;
 }
+
 uint64 xos_zone_linear_map_end(void)
 {
-    return g_zone_linear_map_end;
+    return zone_plan.layouts[ZONE_KERNEL].end;
 }
-int xos_zone_set()
-{
-    return xos_set_zone_layouts();
-}
-void zone_early_init(void)
-{
-    int i;
-    xos_zone_t *zones[ZONE_MAX] = {
 
-        &zone_dma,
-        &zone_normal,
-        &zone_user,
-    };
-    if(!g_zone_layout_set_done){
-        return ;
-    }
-   // xos_build_zone_layout();
-    for(i = 0; i < ZONE_MAX ; i++){
-        if(zone_layouts[i].size == 0){
-            continue;
-        }
-        xos_zone_bind(zones[i],&zone_layouts[i]);
-        xos_insert_to_buddy(zones[i]);
-    }
-}
+#ifdef CONFIG_SMP_TEST
 /*
-    使用平坦模型思想，开发自己的buddy 子系统,当前实现比较简单,本阶段暂时是实现基本功能，后续
-    会重写buddy 子系统，支持稀疏模型慢慢迭代
-    要定义几个zone 区域比较合适呢
-    zone_normal
-
-    需要给用户态分配zone 区域吗？malloc 申请的空间从这块区域切割？
-
-    需要给page 数组分配buf
-    buf 起始位置用zone_normal.z_vmempage 来描述，或者说是指向
-
-
-    伙伴系统算法的核心是 伙伴, 那什么是伙伴呢? 在Linux内核中, 把两个物理地址相邻的内存页当作成伙伴, 因为Linux是以页面号来管理内存页的, 所以就是说两个相邻页面号的页面是伙伴关系. 
-    但是并不是所有相邻页面号的页面都是伙伴关系, 例如0号和1号页面是伙伴关系, 但是1号和2号就不是了. 为什么呢? 这是因为如果把1号页面和2号页面当成伙伴关系, 那么0号页面就没有伙伴从而变成孤岛了.
-    其实对于内存管理这是本系统xos 第三版内存管理
-
-    我自己引入virt_start  ,virt_end 其实没什么用，而且看起来怪怪的，指定虚拟地址空间范围
-    来限制物理页的个数，非常奇怪，去掉吧
-    void xos_zone_init(uint64 virt_start, uint64 virt_end,uint32_t phy_mm_start,uint32_t phy_mm_end)
-
-    需要找一块空间存放系统成百上千个page 描述符，我当前的设计还需要进行优化
-
-    reserve 一段空间，用来分配给page 使用
-    
-*/
-
-
-void zone_init(xos_zone_t * zone_area, int zone_id)
+ * 按真实 PFN 扫描 RAM，而非按 zone 跨度猜测保留状态。
+ * 不访问物理页内容，no-map/固件页只检查其描述符；伙伴耗尽测试后仍须保持 reserved。
+ */
+static int ram_pages_selftest(void)
 {
-
-    xos_spinlock_init(&zone_area->slock);
-    xos_insert_to_buddy(zone_area);
-
-}
-
-
-
-
-int xos_zone_init(void)
-{
-    zone_early_init();
+    uint64 reserved = 0;
+    uint64 described = 0;
+    uint32 available_index = 0;
+    uint32 section_index;
+    for(section_index = 0; section_index < zone_plan.ram_section_count; section_index++){
+        const xos_mem_section_t *section = &zone_plan.ram_sections[section_index];
+        uint64 index;
+        if(xos_pfn_to_page(section->start_pfn) != section->pages ||
+           xos_page_to_pfn(section->pages + section->nr_pages - 1) !=
+           section->start_pfn + section->nr_pages - 1){
+            return -1;
+        }
+        if(section_index && section->start_pfn >
+           zone_plan.ram_sections[section_index - 1].start_pfn +
+           zone_plan.ram_sections[section_index - 1].nr_pages &&
+           xos_pfn_to_page(section->start_pfn - 1) != NULL){
+            return -1;
+        }
+        for(index = 0; index < section->nr_pages; index++){
+            uint64 pa = (section->start_pfn + index) << PAGE_SHIFT;
+            const xos_page_t *page = &section->pages[index];
+            int allocatable;
+            while(available_index < zone_plan.available.count &&
+                  pa >= zone_plan.available.regions[available_index].base +
+                        zone_plan.available.regions[available_index].size){
+                available_index++;
+            }
+            allocatable = available_index < zone_plan.available.count &&
+                          pa >= zone_plan.available.regions[available_index].base;
+            if(!allocatable){
+                if(page->idle_flags != XOS_PAGE_RESERVED || page->zone_type != ZONE_RESERVED ||
+                   page->order != -1 || page->ref_cnt != 0){
+                    return -1;
+                }
+                reserved++;
+            }else if(page->idle_flags == XOS_PAGE_RESERVED ||
+                     page->zone_type < 0 || page->zone_type >= ZONE_MAX){
+                return -1;
+            }
+            described++;
+        }
+    }
+    if(described != zone_plan.described_pages || reserved != described - zone_plan.managed_pages){
+        return -1;
+    }
+    printk(PT_WARRING, "[RAM-TEST] PASS described=%lu reserved=%lu\n", described, reserved);
     return 0;
 }
 
-void test_buddy()
+/*
+ * 在缓存与多核启动前耗尽再归还每个 zone，验证所有区间确实参与分配。
+ * 自检只使用描述符，不触碰用户页内容，且在结束前恢复全部空闲链表。
+ */
+int xos_zone_selftest(void)
 {
-    xos_page_t *ptr = xos_get_page(&zone_normal,0);
-    printk(PT_DEBUG,"%s:%d,xxxxxxxxxptr_addr=%llx\n\r",__FUNCTION__,__LINE__,(long long)ptr);
-
-    printk(PT_DEBUG,"addr0 = %lx\n\r",XOS_PAGE_TO_PHY(ptr));
-    
-    ptr = xos_get_page(&zone_normal,0);
-    printk(PT_DEBUG,"%s:%d,xxxxxxxxxptr_addr=%llx\n\r",__FUNCTION__,__LINE__,(long long)ptr);
-
-
-
-    ptr = xos_get_page(&zone_normal,4);
-    printk(PT_DEBUG,"%s:%d,xxxxxxxxxptr_addr=%llx\n\r",__FUNCTION__,__LINE__,(long long)PHY_TO_VIRT((XOS_PAGE_TO_PHY(ptr))));
-    printk(PT_DEBUG,"ptr->order=%d\n\r",ptr->order);
-
-    ptr = xos_get_page(&zone_user,4);
-    printk(PT_DEBUG,"ptr->order=%d\n\r",ptr->order);
-    
-
+    xos_zone_t *zones[ZONE_MAX] = {&zone_dma, &zone_normal, &zone_user};
+    uint64 total_pages = 0;
+    uint64 highest_pa = 0;
+    int zone_id;
+    for(zone_id = 0; zone_id < ZONE_MAX; zone_id++){
+        xos_zone_t *zone = zones[zone_id];
+        dlist_t allocated;
+        uint32 initial_pages = zone->free_pages;
+        uint32 allocated_pages = 0;
+        int order;
+        int valid = 1;
+        list_init(&allocated);
+        for(order = MAX_ORDER - 1; order >= 0; order--){
+            xos_page_t *page;
+            while((page = xos_get_page(zone, order)) != NULL){
+#if 0
+                uint64 pa = ((page - zone->z_vmempage) + zone->start_pfn) << PAGE_SHIFT;
+#else
+                uint64 pa = xos_zone_page_to_pfn(zone, page) << PAGE_SHIFT;
+#endif
+                uint64 bytes = XOS_PAGE_SIZE << order;
+                uint32 index;
+                int contained = 0;
+                for(index = 0; index < zone_plan.available.count; index++){
+                    const xos_memblock_region_t *region = &zone_plan.available.regions[index];
+                    if(pa >= region->base && pa + bytes <= region->base + region->size){
+                        contained = 1;
+                        break;
+                    }
+                }
+                if(!contained || (pa & (bytes - 1))){
+                    valid = 0;
+                }
+                if(pa + bytes - 1 > highest_pa){
+                    highest_pa = pa + bytes - 1;
+                }
+                allocated_pages += 1U << order;
+                list_add_back(&page->list, &allocated);
+            }
+        }
+        valid = valid && !zone->free_pages && allocated_pages == initial_pages;
+        while(allocated.next != &allocated){
+            xos_page_t *page = list_entry(allocated.next, xos_page_t, list);
+            list_del(&page->list);
+            if(xos_free_pages(zone, page, page->order) < 0){
+                valid = 0;
+            }
+        }
+        if(!valid || zone->free_pages != initial_pages){
+            printk(PT_ERROR, "[BUDDY-TEST] FAIL zone=%d\n", zone_id);
+            return -1;
+        }
+        total_pages += initial_pages;
+    }
+    if(total_pages != zone_plan.managed_pages || ram_pages_selftest() < 0){
+        return -1;
+    }
+    printk(PT_WARRING, "[BUDDY-TEST] PASS pages=%lu regions=%u highest=0x%lx\n",
+           total_pages, zone_plan.available.count, highest_pa);
+    return 0;
 }
+#endif

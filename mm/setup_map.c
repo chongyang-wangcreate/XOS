@@ -233,7 +233,8 @@ static inline int pt_entry_is_valid(uint64_t entry)
 static inline int linear_addr_valid(const void *ptr)
 {
 
-    return (uint64_t)ptr >= VA_LINEAR_BASE && (uint64_t)ptr < VA_LINEAR_END;
+    return (uint64_t)ptr >= LINEAR_MAP_VIRT_START &&
+           (uint64_t)ptr < LINEAR_MAP_VIRT_END;
 }
 
 int xos_pages_map(pgd_t *pgdir, void *va, uint64 size, unsigned long pa, uint64 prot)
@@ -278,6 +279,14 @@ void map_mem(pgd_t *pgdir,const xos_map_desc_t *maps,int nr_cnt)
 
 int xos_linear_maps(uint64 phy_start, uint64 phy_end)
 {
+    /*
+     * 扩大 RAM 管理后，仍须在建立页表前检查别名范围，防止 PA 加偏移进入镜像区。
+     * 端点采用包含式，倒置或超过线性区容量的请求必须在修改页表前拒绝。
+     */
+    if(phy_start < LINEAR_PHYS_START || phy_start > phy_end ||
+       phy_end >= LINEAR_PHYS_LIMIT){
+        return -1;
+    }
     uint64 map_size = phy_end - phy_start + 1;
     int ret;
    // pgd_t *pgdir = P2V(kernel_pgtbl_tmp);
@@ -392,62 +401,49 @@ int xos_kernel_map(void)
     return 0;
 }  
 
+/*
+ * 描述符存储可位于任意可用段，先映射它，再映射 DMA/内核实际可用区间。
+ * zone 的首尾只是包含空洞的描述跨度，不能直接将整个跨度当作 RAM 映射。
+ */
 int all_phys_linear_map(void)
 {
-    int zone_cnt;
-    int i;
-    const xos_zone_layout_t *layouts;
- //    map_mem_maps(l1_kernel_pgt);  
- //    return ;
-    /* 映射内核代码和数据区 */
-    /*uint64_t p_start = (uint64_t)_load_addr_start_virt - VA_KERNEL_START;
-    uint64_t p_end = (uint64_t)kernel_end_phys_virt - VA_KERNEL_START;
-    xos_linear_maps(p_start, p_end);*/
-    
-    /* 映射zone元数据区域 */
+    const xos_zone_plan_t *plan = xos_get_zone_plan();
+    uint32 metadata_index;
+    int zone_id;
     uint64_t meta_start = KERNEL_IMAGE_V2P(_zone_metadata_start);
     uint64_t meta_end = KERNEL_IMAGE_V2P(_zone_metadata_end) - 1;
-    if(xos_linear_maps(meta_start, meta_end) < 0){
-        printk(PT_ERROR,"zone metadata linear map failed\n\r");
+    if(plan == NULL || xos_linear_maps(meta_start, meta_end) < 0){
+        return -1;
     }
-    
-    /* 映射所有zone的物理内存 */
-    layouts = xos_get_zone_layouts(&zone_cnt);
-    if (layouts != NULL && zone_cnt > ZONE_KERNEL) {
-        put_hex(layouts[ZONE_KERNEL].start);
+    /*
+     * 描述符可分散在多个物理段。必须在 buddy 初始化访问任何 page 之前，
+     * 为全部元数据建立映射；不能将首尾跨度映射成包含空洞的连续 RAM。
+     */
+    for(metadata_index = 0; metadata_index < plan->metadata_regions.count; metadata_index++){
+        const xos_memblock_region_t *metadata = &plan->metadata_regions.regions[metadata_index];
+        if(xos_linear_maps(metadata->base, metadata->base + metadata->size - 1) < 0){
+            return -1;
+        }
     }
-    if(layouts != NULL){
-        for(i = 0; i < zone_cnt; i++){
-            if(layouts[i].page_array == NULL ||
-               layouts[i].page_array_end <= layouts[i].page_array){
-                continue;
+    for(zone_id = 0; zone_id < ZONE_MAX; zone_id++){
+        const xos_zone_layout_t *layout = &plan->layouts[zone_id];
+        uint32 index;
+        if(zone_id == ZONE_USER){
+            continue;
+        }
+        for(index = 0; index < plan->available.count; index++){
+            const xos_memblock_region_t *region = &plan->available.regions[index];
+            uint64 start = region->base > layout->start ? region->base : layout->start;
+            uint64 end = region->base + region->size;
+            if(end > layout->end + 1){
+                end = layout->end + 1;
             }
-            if(xos_linear_maps(V2P(layouts[i].page_array),
-                               V2P(layouts[i].page_array_end) - 1) < 0){
-                printk(PT_ERROR,"zone page array linear map failed\n\r");
+            if(start < end && xos_linear_maps(start, end - 1) < 0){
+                return -1;
             }
         }
     }
-    /*xos_linear_maps(ZONE_KERNEL_START, ZONE_KERNEL_END);
-    xos_linear_maps(ZONE_USER_START, ZONE_USER_END);
-    xos_linear_maps(ZONE_DMA_START, ZONE_DMA_END);*/
-    /*user zone 不再映射，而是设置成动态映射*/
-    /*if(xos_zone_linear_map_start() != 0 &&
-    xos_zone_linear_map_end() >= xos_zone_linear_map_start()){
-        xos_linear_maps(xos_zone_linear_map_start(), xos_zone_linear_map_end());
-    }*/
-    if (layouts != NULL && zone_cnt > ZONE_KERNEL && layouts[ZONE_KERNEL].size != 0) {
-        if(xos_linear_maps(layouts[ZONE_KERNEL].start, layouts[ZONE_KERNEL].end) < 0){
-            printk(PT_ERROR,"kernel zone linear map failed\n\r");
-        }
-    }
-    if (layouts != NULL && zone_cnt > ZONE_DMA && layouts[ZONE_DMA].size != 0) {
-        if(xos_linear_maps(layouts[ZONE_DMA].start, layouts[ZONE_DMA].end) < 0){
-            printk(PT_ERROR,"dma zone linear map failed\n\r");
-        }
-    }
-    printk(PT_WARRING,"Linear mapping complete: 0x%lx - 0x%lx\n", 
-          xos_zone_linear_map_start(), xos_zone_linear_map_end());
+    printk(PT_WARRING, "Multi-region linear mapping complete\n");
     return 0;
 }
 
@@ -643,7 +639,7 @@ int boot_mem_3level_maps (pgd_t *pgdir, void *va, uint64 size, unsigned long pa,
     pmd_t *pmd;
     pte_t *pte_array_base;
     pte_t *pte;
-    int step_val =0;
+    uint64 step_val = 0;
     start = (char*) ALIGN_DOWN(va, PTE_ENTRY_SIZE);
     last = (char*) ALIGN_DOWN((uint64)va + size - 1, PTE_ENTRY_SIZE);
     /*
@@ -675,6 +671,32 @@ int boot_mem_3level_maps (pgd_t *pgdir, void *va, uint64 size, unsigned long pa,
             二级页表空间在上面已经申请完毕，下面开始初始化二级页表pmd
         */
         pmd = &pmd_array_base[PMD_IDX(start)]; /*根据虚拟地址找到对应的pmd 项地址*/
+        /*
+         * 完整且对齐的 2 MiB 区域使用块映射，避免管理接近 1 GiB 内存时
+         * 耗尽启动页表池；已有三级页表仍保留，局部映射不会扩大到保留空洞。
+         * 修改有效块的属性必须执行 break-before-make，不能直接覆写活动页表。
+         */
+        if(!pt_entry_is_table(*pmd) &&
+           !(((uint64)start | pa) & (PMD_ENTRY_SIZE - 1)) &&
+           size - step_val >= PMD_ENTRY_SIZE){
+            uint64 entry = pa | ACCESS_FLAG | SH_IN_SH | prot | NON_SECURE_PA |
+                           PT_ATTRINDX(MT_NORMAL) | PT_ENTRY_VALID;
+            if(pt_entry_is_valid(*pmd)){
+                if((*pmd & PG_4k_ADDR_MASK & PMD_MASK) != pa){
+                    return -1;
+                }
+                if(*pmd != entry){
+                    ((void (*)(uint64 *, uint64))KERNEL_IMAGE_V2P(replace_boot_mapping))(
+                        (uint64 *)V2P(pmd), entry);
+                }
+            }else{
+                *pmd = entry;
+            }
+            start += PMD_ENTRY_SIZE;
+            pa += PMD_ENTRY_SIZE;
+            step_val += PMD_ENTRY_SIZE - PTE_ENTRY_SIZE;
+            continue;
+        }
         if (pt_entry_is_table(*pmd)) /*判断二级页表页表项是否有效*/
         {
             pte_array_base = (pte_t*) P2V((*pmd) & PG_4k_ADDR_MASK);

@@ -1,23 +1,34 @@
+/********************************************************
+    
+    development started:2025
+    author :wangchongyang
+    email:rockywang599@gmail.com
+
+    Copyright (c)  wangchongyang
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+********************************************************/
+
 #include "types.h"
 #include "string.h"
 #include "printk.h"
 #include "mem_layout.h"
 #include "device_tree.h"
 #include "memblock.h"
-//extern uint8_t _kernel_page_array_start[];
-//extern uint8_t _kernel_page_array_end[];
-#define XOS_MEMBLOCK_ALIGN 0x1000UL
-
 static xos_memblock_info_t g_memblock_info;
 
-static uint64 align_up_u64(uint64 val,uint64 align)
+static int reserve_dtb_region(uint64 base, uint64 size, void *context)
 {
-    return (val + align -1) & ~(align - 1);
-}
-
-static uint64 align_down_u64(uint64 val,uint64 align)
-{
-    return val & ~(align - 1);
+    return xos_memblock_regions_reserve(context, base, size);
 }
 
 xos_memblock_info_t *xos_memblock_get_info(void)
@@ -25,34 +36,39 @@ xos_memblock_info_t *xos_memblock_get_info(void)
     return &g_memblock_info;
 }
 
-int xos_memblock_init()
+/*
+ * 先在临时结果中扣除全部保留区，防止解析失败后留下可被误用的半成品。
+ * available 保留所有剩余区间；usable 仅作为旧接口的首段视图，不代表实际管理总量。
+ */
+int xos_memblock_init(void)
 {
-    xos_dtb_desc_t *dtb = xos_dtb_get_info();
+    xos_memblock_info_t info;
     uint64 mem_start;
     uint64 mem_end;
     uint64 reserved_start;
     uint64 reserved_end;
-    uint64 usable_start;
-    uint64 usable_end;
+    uint64 available_size = 0;
+    uint32 index;
     memset(&g_memblock_info ,0,sizeof(g_memblock_info));
-    if(dtb == NULL || !dtb->valid || dtb->mem_size == 0){
-        printk(PT_ERROR,"dtb->mem_size=%d\n\r",dtb->mem_size);
+    memset(&info, 0, sizeof(info));
+    /*
+     * 设备树决定实际 RAM 容量；只按当前可表示的线性物理范围裁剪。
+     * PHYS_MEM_SIZE 保留平台默认布局含义，不再决定分配器管理的总量。
+     */
+    if(xos_dtb_collect_memory(LINEAR_PHYS_START, LINEAR_PHYS_LIMIT - LINEAR_PHYS_START,
+                             &info.memory_banks) < 0){
+        printk(PT_ERROR,"invalid or excessive device tree RAM banks\n");
         return -1;
     }
-    mem_start = dtb->mem_start;
-    mem_end   = dtb->mem_start + dtb->mem_size - 1;
-    if(mem_start < PHYS_MEM_START){
-        mem_start = PHYS_MEM_START;
-    }
-    if(mem_end > PHYS_MEM_END){
-        mem_end = PHYS_MEM_END;
-    }
-    if(mem_end < mem_start){
-        printk(PT_ERROR,"%s:%d\n\r",__FUNCTION__,__LINE__);
-        return -1;
-    }
-    g_memblock_info.memory.base = mem_start;
-    g_memblock_info.memory.size = mem_end - mem_start + 1;
+    /*
+     * memory 仅保留整体跨度供旧接口查看，不能用于重建可用内存。
+     * 分配器始终从真实 bank 目录扣除保留区，两个 bank 之间的空洞不会被填入。
+     */
+    mem_start = info.memory_banks.regions[0].base;
+    xos_memblock_region_t *last = &info.memory_banks.regions[info.memory_banks.count - 1];
+    mem_end = last->base + last->size - 1;
+    info.memory.base = mem_start;
+    info.memory.size = mem_end - mem_start + 1;
 
     reserved_start = RESERVED_MEM_START;
     reserved_end   = RESERVED_MEM_END;
@@ -65,22 +81,38 @@ int xos_memblock_init()
         reserved_end = mem_end;
     }
     if(reserved_end >= reserved_start){
-        g_memblock_info.reserved.base = reserved_start;
-        g_memblock_info.reserved.size = reserved_end - reserved_start + 1;
+        info.reserved.base = reserved_start;
+        info.reserved.size = reserved_end - reserved_start + 1;
     }
-    usable_start = mem_start;
-    if(g_memblock_info.reserved.size != 0 &&
-       reserved_start <= mem_start &&
-       reserved_end >= mem_start){
-       usable_start = reserved_end + 1;
+    info.available = info.memory_banks;
+    /*更新info.available*/
+    if(xos_memblock_regions_reserve(&info.available, info.reserved.base,
+                                   info.reserved.size) < 0 ||
+       xos_dtb_for_each_reserved(reserve_dtb_region, &info.available) < 0){
+        printk(PT_ERROR, "invalid or excessive device tree memory reservations\n");
+        return -1;
     }
-    usable_start = align_up_u64(usable_start,XOS_MEMBLOCK_ALIGN);
-    usable_end   = align_down_u64(mem_end + 1,XOS_MEMBLOCK_ALIGN);;
-    if(usable_start < usable_end){
-        g_memblock_info.usable.base = usable_start;
-        g_memblock_info.usable.size = usable_end - usable_start;
+    if(!info.available.count){
+        printk(PT_ERROR, "no usable physical memory after reservations\n");
+        return -1;
     }
-    g_memblock_info.vaild = 1;
+    info.usable = info.available.regions[0];
+    for(index = 0; index < info.memory_banks.count; index++){
+        const xos_memblock_region_t *bank = &info.memory_banks.regions[index];
+        printk(PT_WARRING, "memblock bank[%u]: 0x%lx - 0x%lx\n",
+               index, bank->base, bank->base + bank->size);
+    }
+    for(index = 0; index < info.available.count; index++){
+        xos_memblock_region_t *region = &info.available.regions[index];
+        available_size += region->size;
+        printk(PT_WARRING, "memblock available[%u]: 0x%lx - 0x%lx\n",
+               index, region->base, region->base + region->size);
+    }
+    printk(PT_WARRING, "memblock available=0x%lx first span=0x%lx\n",
+           available_size, info.usable.size);
+    info.vaild = 1;
+    /*更新memblock_info*/
+    g_memblock_info = info;
     return 0;
 
 }
