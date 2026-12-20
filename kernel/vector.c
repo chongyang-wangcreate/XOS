@@ -43,8 +43,9 @@
 #include "syscall.h"
 #include "user_map.h"
 #include "cpu_desc.h"
+#include "kernel/process.h"
 
-typedef int(*sys_call_fun)(struct pt_regs *regs);
+typedef long(*sys_call_fun)(struct pt_regs *regs);
 extern void show_pt_regs(const struct pt_regs *regs);
 extern void user_page_mapping(uint64_t *pg_dir, void *virt_addr,
                                     uint64_t phy_addr, unsigned long size,
@@ -203,13 +204,27 @@ int page_fault(struct task_struct *tsk, uint64_t vaddr, uint64_t esr)
 {
     struct vm_area_struct *vma;
     pte_t *pte;
-    if(tsk == NULL){
+    uint64_t fault_status = esr & 0x3f;
+    if(tsk == NULL || tsk->mm == NULL || vaddr >= USER_STACK_TOP){
         printk(PT_ERROR,"%s:%d,vaddr=%lx\n\r",__FUNCTION__,__LINE__,vaddr);
         return -EINVAL;
+    }
+    if(!is_permission_fault(esr) && (fault_status < 0x04 || fault_status > 0x07)){
+        return -EFAULT;
     }
 
     uint64_t page_align_vaddr = ALIGN_DOWN(vaddr,PAGE_SIZE);
     vma = find_vma(tsk, page_align_vaddr);
+    if(vma == NULL){
+        return -EFAULT;
+    }
+    if(is_user_inst_abort(esr)){
+        if(!(vma->vm_flags & VM_EXEC)){
+            return -EACCES;
+        }
+    }else if(!(vma->vm_flags & (is_write_fault(esr) ? VM_WRITE : VM_READ))){
+        return -EACCES;
+    }
 
     if (is_permission_fault(esr) && is_write_fault(esr) && vma != NULL &&
         (vma->vm_flags & VM_WRITE) && !(vma->vm_flags & VM_SHARED)) {
@@ -262,18 +277,6 @@ int page_fault(struct task_struct *tsk, uint64_t vaddr, uint64_t esr)
         return -EINVAL;
     }
 
-    if (vma == NULL) {
-        printk(PT_ERROR, "%s: page fault outside vma va=%lx esr=%lx\n\r",
-               __FUNCTION__, page_align_vaddr, esr);
-        return -EINVAL;
-    }
-
-    if (is_user_inst_abort(esr) && (vma->vm_flags & VM_EXEC) == 0) {
-        printk(PT_ERROR, "%s: instruction fault on non-exec vma va=%lx esr=%lx flags=%x\n\r",
-               __FUNCTION__, page_align_vaddr, esr, vma->vm_flags);
-        return -EINVAL;
-    }
-
     return user_vma_map_page_fault(tsk, vma, page_align_vaddr);
 }
 
@@ -306,22 +309,22 @@ void do_el0_sync(struct pt_regs *regs,uint64_t addr, uint64_t esr)
     if (is_svc_st(esr)){
         syscallno = get_syscall_no(regs);
 
-        ret = sys_call_entry(syscallno,regs);
-        regs->regs[0] = ret;
+        regs->regs[0] = sys_call_entry(syscallno,regs);
     }else if(is_user_data_abort(esr) || is_user_inst_abort(esr)){
         ret = page_fault(cur_task,addr,esr);
         if(ret < 0){
-            show_pt_regs(regs);
-            printk(PT_ERROR,"%s:%d vaddr=%lx, esr=%lx ret=%d\n\r",
-                   __FUNCTION__,__LINE__,addr,esr,ret);
+            printk(PT_ERROR,"[user-fault] pid=%d pc=%lx addr=%lx esr=%lx status=139\n\r",
+                   (int)cur_task->pid, regs->pc, addr, esr);
+            do_sys_exit(139);
         }
 
     }else if(is_kernel_data_abort(esr)){
         show_pt_regs(regs);
         printk(PT_ERROR,"%s:%d vaddr=%lx, esr=%lx\n\r",__FUNCTION__,__LINE__,addr,esr);
     }else{
-        printk(PT_ERROR,"%s:%d vaddr=%lx, esr=%lx\n\r",__FUNCTION__,__LINE__,addr,esr);
-        show_pt_regs(regs);
+        printk(PT_ERROR,"[user-fault] pid=%d pc=%lx addr=%lx esr=%lx status=132\n\r",
+               (int)cur_task->pid, regs->pc, addr, esr);
+        do_sys_exit(132);
     }
     /*
 2024.06.01；PM:20:59

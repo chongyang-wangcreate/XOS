@@ -28,5 +28,8 @@ void user_page_mapping(uint64_t *pg_dir, void *virt_addr,
 extern void user_load_task(char *array);
 extern int process_create();
 
+struct task_struct;
+int page_fault(struct task_struct *task, uint64_t address, uint64_t esr);
+
 
 #endif

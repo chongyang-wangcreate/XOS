@@ -29,38 +29,44 @@
 #include "bit_map.h"
 #include "xos_cache.h"
 #include "fs.h"
+#include "namei.h"
 #include "mount.h"
 #include "tick_timer.h"
 #include "task.h"
+#include "uio.h"
 #include "path.h"
 #include "xdentry.h"
 #include "xos_file.h"
 #include "task.h"
 
-/*
-    to do copy_from_user
-    tmp using user_pathname or memcpy
-*/
 int do_sys_chdir(char *user_pathname)
 {
     int ret = 0;
     int flags = LOOKUP_FOLLOW|LOOKUP_DIRECTORY;  /*last dash is directory，路径必须存在否则返回错误*/
     lookup_path_t name_path;
-    char ken_pathname[512] = {0};
-    /*
-        it need to be changed to copy from user
-    */
-    memcpy(ken_pathname,user_pathname,strlen(user_pathname));
+    char ken_pathname[XOS_USER_PATH_SIZE];
+    ret = copy_user_path(ken_pathname, user_pathname, sizeof(ken_pathname));
+    if(ret < 0){
+        return ret;
+    }
     struct task_struct *cur_task = get_current_task();
     
+    fs_namespace_lock();
     ret = resolve_path(ken_pathname, flags, &name_path);
     
     printk(PT_RUN,"ret code = %d",ret);
     if(ret < 0){
+        fs_namespace_unlock();
         return ret;
     }
     printk(PT_RUN,"name_path.mnt->root_dentry->file_name.path_name = %s\n\r",name_path.look_mnt->root_dentry->file_name.path_name);
+    ret = inode_permission(name_path.look_dentry->file_node, MAY_EXEC);
+    if(ret < 0){
+        fs_namespace_unlock();
+        return ret;
+    }
     set_pwd(&cur_task->fs_context, name_path.look_mnt, name_path.look_dentry);
+    fs_namespace_unlock();
     printk(PT_RUN,"%s:%d\n",__FUNCTION__,__LINE__);
     printk(PT_DEBUG,"cur_path = %s\n",cur_task->fs_context.curr_dentry->file_name);
     return 0;
