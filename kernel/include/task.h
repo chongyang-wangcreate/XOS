@@ -31,6 +31,11 @@
 typedef unsigned long pid_t;
 typedef void (*task_fun)(void*);
 
+struct task_credentials {
+    uid_t uid, euid, suid;
+    gid_t gid, egid, sgid;
+};
+
 struct task_struct;
 struct struct_cpu_desc;
 
@@ -160,6 +165,8 @@ struct task_struct
     pid_t ppid;
     pid_t tgid;
     pid_t tid;
+    struct task_credentials credentials;
+    mode_t creation_mask;
     int32_t  task_cpunum;
     int32_t  task_status;
     int32_t  task_type;
@@ -184,7 +191,7 @@ struct task_struct
     uint64 cpus_allowed;
     task_state_e state;
     long   counter;  //timer slice
-//    wait_queue_t wait_childexit;
+    int wait_child_pid;
     struct list_head children_list;/*通过本节点挂到父进程的链表*/
     struct list_head child_list;  /*当前进程子进程挂载的链表节点*/
     struct list_head g_list;  //全局链表
@@ -288,8 +295,9 @@ extern void task_register_child(struct task_struct *parent,
                                 struct task_struct *child);
 extern struct task_struct *task_find_waitable_child(
                                 struct task_struct *parent, int pid,
-                                int *has_child);
-extern int task_claim_zombie(struct task_struct *task);
+                                int *has_child, int block);
+extern void task_finish_zombie(struct task_struct *task);
+extern void task_release_zombie(struct task_struct *task);
 extern void task_unregister(struct task_struct *task);
 extern void init_fs_context(struct task_struct *parent, struct task_struct *child);
 extern void add_to_cpu_runqueue(int cpuid,struct task_struct *task);

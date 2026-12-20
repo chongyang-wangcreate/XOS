@@ -48,7 +48,7 @@ int xos_process_selftest(void)
             return -1;
         }
 
-        waited = do_sys_waitpid(pid, &status, XOS_WNOHANG);
+        waited = xos_waitpid(pid, &status, XOS_WNOHANG);
         if(waited != 0){
             printk(PT_ERROR,
                    "[PROCESS-TEST] FAIL WNOHANG loop=%d ret=%d\n\r",
@@ -58,7 +58,7 @@ int xos_process_selftest(void)
 
         process_test_release = 1;
         asm volatile("dmb ish" ::: "memory");
-        waited = do_sys_waitpid(pid, &status, 0);
+        waited = xos_waitpid(pid, &status, 0);
         if(waited != pid || status != PROCESS_TEST_EXIT_CODE + loop){
             printk(PT_ERROR,
                    "[PROCESS-TEST] FAIL loop=%d pid=%d waited=%d status=%d\n\r",

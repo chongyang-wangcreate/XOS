@@ -25,7 +25,7 @@
 #include "task.h"
 #include "error.h"
 #include "xos_fcntl.h"
-//#include "namespace.h"
+//#include "namei.h"
 
 /*
  * Compatibility for this older tree: the newer xos_file.c references the

@@ -142,6 +142,7 @@ KERNEL_OBJ = \
 
 FS_OBJ = \
     fs/vfs/path/mount.o\
+    fs/vfs/path/namei.o\
     fs/vfs/core/xdentry.o\
     fs/vfs/core/xnode.o\
     fs/vfs/core/xos_fs_types.o\

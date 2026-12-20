@@ -1,3 +1,29 @@
+/********************************************************
+    development timer:2026.4
+    author :wangchongyang
+    email:rockywang599@gmail.com
+
+    Copyright (c) 2026-2028 wangchongyang
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+    
+
+    Working day and night, after a year and a half, 
+    the operating system has finally been released.
+
+    My personal abilities are limited and time is limited. 
+    I am aware that there are many problems with the current system 
+    and look forward to the participation of talented individuals.
+
+********************************************************/
 #include "types.h"
 #include "list.h"
 #include "string.h"
@@ -5,6 +31,7 @@
 #include "spinlock.h"
 #include "xos_mutex.h"
 #include "fs.h"
+#include "mount.h"
 #include "xos_cache.h"
 #include "mem_layout.h"
 #include "mmu.h"
@@ -16,9 +43,10 @@
 #include "task.h"
 #include "schedule.h"
 #include "xos_pid.h"
-#include "xos_sleep.h"
+#include "arch_irq.h"
 #include "process.h"
 #include "xos_file.h"
+#include "uio.h"
 
 #define XOS_PAGE_TABLE_ENTRIES 512
 
@@ -42,6 +70,7 @@ static void process_release_files(struct task_struct *task)
         xos_file_put(filp);
     }
     memset(task->files_set.fd_set, 0, sizeof(task->files_set.fd_set));
+    memset(task->files_set.close_on_exec, 0, sizeof(task->files_set.close_on_exec));
 }
 
 static void process_release_page_tables(pgd_t *task_pgd)
@@ -161,6 +190,10 @@ void do_sys_exit(int status)
         }
     }
 
+    process_release_files(task);
+    set_pwd(&task->fs_context, NULL, NULL);
+    set_root(&task->fs_context, NULL, NULL);
+    arch_local_irq_disable();
     task->exit_code = status;
     task->state = TSTATE_ZOMBIE;
     task->need_switch = 0;
@@ -173,7 +206,7 @@ void do_sys_exit(int status)
     }
 }
 
-int do_sys_waitpid(int pid, int *status, int options)
+static int process_waitpid(int pid, int *status, int options, int user_status)
 {
     struct task_struct *parent = current_task;
 
@@ -188,12 +221,19 @@ int do_sys_waitpid(int pid, int *status, int options)
         int child_pid;
         int child_status;
 
-        child = task_find_waitable_child(parent, pid, &has_child);
-        if(child != NULL && task_claim_zombie(child)){
+        child = task_find_waitable_child(parent, pid, &has_child,
+                                          !(options & XOS_WNOHANG));
+        if(child != NULL){
             child_pid = child->pid;
             child_status = child->exit_code;
             if(status != NULL){
-                *status = child_status;
+                if(user_status && copy_to_user(status, &child_status, sizeof(child_status))){
+                    task_release_zombie(child);
+                    return -EFAULT;
+                }
+                if(!user_status){
+                    *status = child_status;
+                }
             }
             process_reap_zombie(child);
             return child_pid;
@@ -204,6 +244,15 @@ int do_sys_waitpid(int pid, int *status, int options)
         if(options & XOS_WNOHANG){
             return 0;
         }
-        xos_sleep_ticks(1);
     }
+}
+
+int do_sys_waitpid(int pid, int *status, int options)
+{
+    return process_waitpid(pid, status, options, 1);
+}
+
+int xos_waitpid(int pid, int *status, int options)
+{
+    return process_waitpid(pid, status, options, 0);
 }

@@ -78,7 +78,17 @@ void init_fs_context(struct task_struct *parent, struct task_struct *child)
         memset(&child->fs_context,0,sizeof(child->fs_context));
         xos_spinlock_init(&child->fs_context.lock);
     }else{
+        xos_spinlock(&parent->fs_context.lock);
+        xos_spinlock(&inode_lock);
         memcpy(&child->fs_context,&parent->fs_context,sizeof(parent->fs_context));
+        if(child->fs_context.curr_dentry){
+            child->fs_context.curr_dentry->file_node->context_refs++;
+        }
+        if(child->fs_context.root_dentry){
+            child->fs_context.root_dentry->file_node->context_refs++;
+        }
+        xos_unspinlock(&inode_lock);
+        xos_unspinlock(&parent->fs_context.lock);
         xos_spinlock_init(&child->fs_context.lock);
     }
 }
@@ -116,6 +126,10 @@ void task_register_child(struct task_struct *parent,
     flags = xos_spin_lock_irqsave(&task_global_lock);
     child->parent = parent;
     child->ppid = parent != NULL ? parent->pid : 0;
+    if(parent != NULL){
+        child->credentials = parent->credentials;
+        child->creation_mask = parent->creation_mask;
+    }
     list_add_back(&child->g_list, &task_global_list);
     if(parent != NULL){
         list_add_back(&child->child_list, &parent->children_list);
@@ -124,12 +138,13 @@ void task_register_child(struct task_struct *parent,
 }
 
 struct task_struct *task_find_waitable_child(struct task_struct *parent,
-                                             int pid, int *has_child)
+                                             int pid, int *has_child, int block)
 {
     unsigned long flags;
     dlist_t *node;
     dlist_t *children;
     struct task_struct *found = NULL;
+    int matched = 0;
 
     if(has_child != NULL){
         *has_child = 0;
@@ -150,31 +165,49 @@ struct task_struct *task_find_waitable_child(struct task_struct *parent,
         if(has_child != NULL){
             *has_child = 1;
         }
+        matched = 1;
         if(child->state == TSTATE_ZOMBIE && !child->on_cpu){
+            child->state = TSTATE_DEAD;
             found = child;
             break;
         }
+    }
+    if(!found && matched && block){
+        parent->wait_child_pid = pid;
+        parent->state = TSTATE_PENDING;
+        del_from_cpu_runqueue(parent->cpuid, parent);
+        xos_unspinlock(&task_global_lock);
+        schedule();
+        arch_local_irq_restore(flags);
+        return NULL;
     }
     xos_spin_unlock_irqrestore(&task_global_lock, flags);
     return found;
 }
 
-int task_claim_zombie(struct task_struct *task)
+void task_finish_zombie(struct task_struct *task)
 {
     unsigned long flags;
-    int claimed = 0;
-
-    if(task == NULL){
-        return 0;
-    }
+    struct task_struct *parent;
 
     flags = xos_spin_lock_irqsave(&task_global_lock);
-    if(task->state == TSTATE_ZOMBIE && !task->on_cpu){
-        task->state = TSTATE_DEAD;
-        claimed = 1;
+    task->on_cpu = 0;
+    parent = task->parent;
+    if(parent && (parent->wait_child_pid == -1 ||
+                  parent->wait_child_pid == (int)task->pid)){
+        parent->wait_child_pid = 0;
+        wake_up_proc(parent);
     }
     xos_spin_unlock_irqrestore(&task_global_lock, flags);
-    return claimed;
+}
+
+void task_release_zombie(struct task_struct *task)
+{
+    unsigned long flags = xos_spin_lock_irqsave(&task_global_lock);
+    if(task->state == TSTATE_DEAD && !task->on_cpu){
+        task->state = TSTATE_ZOMBIE;
+    }
+    xos_spin_unlock_irqrestore(&task_global_lock, flags);
 }
 
 void task_unregister(struct task_struct *task)
@@ -393,6 +426,7 @@ static int xos_thread_create_internal(int cpuid, unsigned int prio,
         return -1;
     }
     memset(child,0,sizeof(*child));
+    child->creation_mask = 0022;
     memset(stack,0,sizeof(*stack));
     stack->thread_val.p_task = child;
 #ifdef old
@@ -439,6 +473,7 @@ static int xos_thread_create_internal(int cpuid, unsigned int prio,
     child->sched_policy = SCHED_RR;
     task_refresh_sched_class(child);
     child->state = TSTATE_READY;
+    child->wait_child_pid = 0;
     list_init(&child->g_list);
     list_init(&child->cpu_list);
     list_init(&child->children_list);
@@ -485,6 +520,8 @@ static int xos_thread_create_internal(int cpuid, unsigned int prio,
 //	add_to_g_list(child);
 alloc_pid_failed:
     if(ret != 0){
+        set_pwd(&child->fs_context, NULL, NULL);
+        set_root(&child->fs_context, NULL, NULL);
         if(child->resource_flags & TASK_RESOURCE_KSTACK){
             child->kstack = NULL;
             child->resource_flags &= ~TASK_RESOURCE_KSTACK;

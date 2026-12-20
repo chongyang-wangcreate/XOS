@@ -31,6 +31,7 @@
 #include "xos_cache.h"
 #include "xos_vfs.h"
 #include "fs.h"
+#include "namei.h"
 #include "xos_char_dev.h"
 #include "kernel_types.h"
 #include "setup_map.h"
@@ -101,8 +102,9 @@ int copy_dir_msg_to_user(void * __buf, const char * name, int namelen, long offs
     int reclen = ROUND_UP64(offsetof(struct xos_dirent64, d_name) + namelen + 1);
 
     buf->error = -EINVAL;
-    if (reclen > buf->count)
+    if (reclen > buf->count){
         return -EINVAL;
+    }
 
     dirent = buf->dirent_slab.prev_dir;
     if(dirent){
@@ -139,7 +141,19 @@ int iterate_dir(struct file *filp, void *buf)
 {
     int ret = 0;
     struct getdents_callback64 *call_ptr = buf;
+    if(!(filp->f_mode & FMODE_READ)){
+        return -EBADF;
+    }
+    if(!filp->f_dentry || !filp->f_dentry->file_node){
+        return -ENOTDIR;
+    }
     xinode *fnode = filp->f_dentry->file_node;
+    if(!S_ISDIR(fnode->node_mode)){
+        return -ENOTDIR;
+    }
+    if(!filp->f_ops || !filp->f_ops->readdir){
+        return -ENOTDIR;
+    }
     printk(PT_DEBUG,"%s:%d,path_name=%s\n\r",__FUNCTION__,__LINE__,filp->f_dentry->file_name.path_name);
 
     if (S_ISDIR(fnode->node_mode)) {
@@ -176,10 +190,19 @@ int sys_readdir(unsigned int fd, struct xos_dirent64 *dirent, unsigned int buf_s
         goto out;
     }
 
+    if(buf_size > 0x7fffffffU){
+        return -EINVAL;
+    }
+
     dir_buf_init(&buf,dirent,buf_size);
 
+    fs_namespace_lock();
     ret = iterate_dir(filp, &buf);
-    if (ret < 0){
+    fs_namespace_unlock();
+    if (ret < 0 && !buf.dirent_slab.prev_dir){
+        if(buf.error){
+            ret = buf.error;
+        }
         printk(PT_DEBUG,"%s:%d\n\r",__FUNCTION__,__LINE__);
         goto fail_iterate;
     }
@@ -191,10 +214,12 @@ int sys_readdir(unsigned int fd, struct xos_dirent64 *dirent, unsigned int buf_s
     if (buf.dirent_slab.last_dir) 
     {
         printk(PT_DEBUG,"%s:%d\n\r",__FUNCTION__,__LINE__);
-        if (copy_to_user(&buf.dirent_slab.last_dir->d_off,&filp->f_pos,sizeof(long)) != 0) /*need chang to do*/
+        if (copy_to_user(&buf.dirent_slab.last_dir->d_off,&filp->f_pos,sizeof(long)) != 0){ /*need chang to do*/
             ret = -EFAULT;
-        else
+        }
+        else{
             ret = buf_size - buf.count;
+        }
     }
 fail_iterate:
     
