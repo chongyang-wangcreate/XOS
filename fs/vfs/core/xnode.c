@@ -35,6 +35,7 @@
 #include "path.h"
 #include "mount.h"
 #include "xnode.h"
+#include "namei.h"
 /*
     贴了两篇不错的文章
     https://blog.csdn.net/weixin_47763623/article/details/144204069
@@ -69,6 +70,15 @@ static inline int get_cache_node_using_cnt()
     return node_pool.cache_pool_using_cnt;
 }
 
+static void reset_cached_inode(xinode *node, int pooled)
+{
+    memset(node, 0, sizeof(*node));
+    node->in_cache_pool = pooled;
+    xos_spinlock_init(&node->lock);
+    node->link_cnt = 1;
+    init_node_cache_space(&node->cache_space, node);
+}
+
 xinode *alloc_cache_xinode()
 {
     int i;
@@ -84,6 +94,7 @@ xinode *alloc_cache_xinode()
                 node_pool.icache_pool[i].inode_cache.node_num ++;
                 node_pool.cache_pool_using_cnt++;
                 node_pool.cache_pool_free_cnt--;
+                reset_cached_inode(&node_pool.icache_pool[i].inode_cache, 1);
                 xos_unspinlock(&g_file_lock);
                 return &node_pool.icache_pool[i].inode_cache;
             }
@@ -92,8 +103,9 @@ xinode *alloc_cache_xinode()
     if (!list_is_empty(&node_pool.cache_free_list)) {
         head_node = node_pool.cache_free_list.next;
         list_del(head_node);
-        list_add_back(head_node, &node_pool.cache_using_list);
         xcache_node = list_entry(head_node, xinode, cache_list);
+        reset_cached_inode(xcache_node, 0);
+        list_add_back(&xcache_node->cache_list, &node_pool.cache_using_list);
         xos_unspinlock(&g_file_lock);
         return xcache_node;
     }
@@ -102,8 +114,7 @@ xinode *alloc_cache_xinode()
     if (!xcache_node) {
         return NULL;
     }
-    xcache_node->in_cache_pool = 0;
-    xos_spinlock_init(&xcache_node->lock);
+    reset_cached_inode(xcache_node, 0);
     xos_spinlock(&g_file_lock);
     list_add_back(&xcache_node->cache_list, &node_pool.cache_using_list);
     xos_unspinlock(&g_file_lock);
@@ -116,7 +127,7 @@ void free_cache_xinode(xinode  * new_node){
 
     node_man_t *inode_man = (node_man_t*)new_node;
     xos_spinlock(&g_file_lock);
-    if(inode_man->in_cache_pool == 1){
+    if(new_node->in_cache_pool == 1){
         inode_man->alloc_flags = 0;
         node_pool.cache_pool_free_cnt++;
         node_pool.cache_pool_using_cnt--;
@@ -154,7 +165,7 @@ int init_node_cache_space(struct address_space  *node_space,xinode *x_node)
 {
     node_space->node_owner = x_node;
     node_space->alloc_flags = 0; /*occupied sign*/
-    node_space->nr_pages = CACHE_NODE_NR;  /*tmp set*/
+    node_space->nr_pages = 0;
     list_init(&node_space->page_list_head); /*attach page*/
     xos_spinlock_init(&node_space->pg_lock);
     
@@ -191,6 +202,11 @@ void  init_inode_cache(void)
     printk(PT_DEBUG,"%s:%d\n\r",__FUNCTION__,__LINE__);
 }
 
+/*
+    路径遍历只切换当前挂载和目录项，不释放仍挂在树上的挂载对象。
+    alloc_count 是缓存槽位占用标记，不是路径引用计数；递减它会使后续挂载
+    覆盖仍存活的根挂载。循环计数按实际跨越次数递增，防止异常拓扑无限遍历。
+*/
 void follow_mount(xmount_t **mnt,xdentry **dentry_cache)
 {
     int follow_cnt = 0;
@@ -218,8 +234,7 @@ void follow_mount(xmount_t **mnt,xdentry **dentry_cache)
             printk(PT_ERROR,"%s:%d,self mount loop,dentry_path_name=%s\n\r",__FUNCTION__,__LINE__,(*dentry_cache)->file_name.path_name);
             break;
         }
-        (*mnt)->alloc_count--;/*回收mnt_cache*/
-        
+        follow_cnt++;
         *mnt = child;
         *dentry_cache = child->root_dentry;
         
@@ -479,7 +494,7 @@ int no_parse_store_final_component(lookup_path_t *look_path)
 #define XOS_SYMLINK_MAX_FOLLOWS 40U
 #define XOS_SYMLINK_PATH_MAX 4096U
 
-int xos_vfs_readlink(const char *path, char *target, unsigned int capacity)
+static int readlink_locked(const char *path, char *target, unsigned int capacity)
 {
     lookup_path_t look = {0};
     xinode *node;
@@ -503,6 +518,15 @@ int xos_vfs_readlink(const char *path, char *target, unsigned int capacity)
         return -ENOTSUP;
     }
     return node->inode_ops->readlink(node, target, capacity);
+}
+
+int xos_vfs_readlink(const char *path, char *target, unsigned int capacity)
+{
+    int result;
+    fs_namespace_lock();
+    result = readlink_locked(path, target, capacity);
+    fs_namespace_unlock();
+    return result;
 }
 
 static int xos_follow_symlink(lookup_path_t *look, xdentry *link,
@@ -529,7 +553,9 @@ static int xos_follow_symlink(lookup_path_t *look, xdentry *link,
     memset(target, 0, XOS_SYMLINK_PATH_MAX + 1U);
     ret = node->inode_ops->readlink(node, target, XOS_SYMLINK_PATH_MAX + 1U);
     if (ret <= 0) {
-        if (ret == 0) ret = -EINVAL;
+        if (ret == 0){
+            ret = -EINVAL;
+        }
         goto out;
     }
     target_len = (unsigned int)ret;
@@ -691,7 +717,32 @@ int last_component_handle( lookup_path_t *look_path)
 }
 
 
-static int loop_split_path_component(char *path_name, lookup_path_t *look_path)
+
+
+
+
+
+/*
+    20240719 后续创建xpath.c 文件将相关函数加入到文件中
+    参考了linux     namei.c  
+    func:  path_parentat; path_lookupat; path_mountpoint;path_openat
+    func:  path_init;link_path_walk;do_last;lookup_open;vfs_open
+    func:  do_file_open_root;do_filp_open;path_openat
+
+
+    目录解析过程 例子 mount_path = "/home/wcy"
+    第一次解析路径分量 cur_path.name = "/" cur_path.name_len = 1;
+    查找当前"/" 对应的dentry :lookup_file_in_pdentry, 如果找到确定当前dentry 是否挂载子文件系统
+
+    第二次解析路径分量："home"           cur_path.name = "home" cur_path.name = 4;  如果找到确定当前dentry 是否挂载子文件系统
+
+    第三次解析路径分量："wcy" cur_path.name = "wcy" cur_path.name = 3; 解析之后跳到 goto last_component;
+
+    有可能存在内存泄漏
+*/
+#if 0
+
+int loop_split_path_component(char *path_name, lookup_path_t *look_path)
 {
     int ret;
     xinode *file_node;
@@ -713,6 +764,11 @@ static int loop_split_path_component(char *path_name, lookup_path_t *look_path)
 
         if (!file_node || !S_ISDIR(file_node->node_mode)) {
             return -ENOTDIR;
+        }
+
+        ret = inode_permission(file_node, MAY_EXEC);
+        if(ret < 0){
+            return ret;
         }
 
         look_path->cur_path.path_name = (unsigned char *)p;
@@ -789,26 +845,6 @@ static int loop_split_path_component(char *path_name, lookup_path_t *look_path)
 }
 
 
-
-
-/*
-    20240719 后续创建xpath.c 文件将相关函数加入到文件中
-    参考了linux     namei.c  
-    func:  path_parentat; path_lookupat; path_mountpoint;path_openat
-    func:  path_init;link_path_walk;do_last;lookup_open;vfs_open
-    func:  do_file_open_root;do_filp_open;path_openat
-
-
-    目录解析过程 例子 mount_path = "/home/wcy"
-    第一次解析路径分量 cur_path.name = "/" cur_path.name_len = 1;
-    查找当前"/" 对应的dentry :lookup_file_in_pdentry, 如果找到确定当前dentry 是否挂载子文件系统
-
-    第二次解析路径分量："home"           cur_path.name = "home" cur_path.name = 4;  如果找到确定当前dentry 是否挂载子文件系统
-
-    第三次解析路径分量："wcy" cur_path.name = "wcy" cur_path.name = 3; 解析之后跳到 goto last_component;
-
-    有可能存在内存泄漏
-*/
 int real_lookup_path(char *mount_path, lookup_path_t *look_path)
 {
     int ret = -1;
@@ -843,8 +879,168 @@ int real_lookup_path(char *mount_path, lookup_path_t *look_path)
     return ret;
 
 }
+#endif
+
+/* LOOKUP_PARENT 只保存末分量，允许目标尚不存在。 */
+static int store_final_component(lookup_path_t *look)
+{
+    if (look->cur_path.len >= XOS_DENTRY_NAME_MAX) {
+        return -ENAMETOOLONG;
+    }
+
+    look->last_path = look->cur_path;
+    look->path_type = PATH_NORMAL;
+    if (look->last_path.len == 1 && look->last_path.path_name[0] == '.') {
+        look->path_type = PATH_DOT;
+    } else if (look->last_path.len == 2 &&
+               look->last_path.path_name[0] == '.' &&
+               look->last_path.path_name[1] == '.') {
+        look->path_type = PATH_DOTDOT;
+    }
+    return 0;
+}
+
+/*
+ * 解析 cur_path，并成对更新 look_mnt/look_dentry。
+ * flags 决定本分量是否跟随链接、是否必须为目录；look->flags 保留整条路径的选项。
+ * remainder 非空时，符号链接递归还需解析后续路径；返回 RET_SYMLINK_RESOLVED
+ * 表示递归已完成剩余查找，调用方不得再次处理末分量。
+ */
+static int walk_path_component(lookup_path_t *look, const char *remainder,
+                               int flags)
+{
+    xmount_t *parent_mnt = look->look_mnt;
+    xdentry *parent = look->look_dentry;
+    xmount_t *mnt;
+    xdentry *dentry;
+    xinode *node;
+    int ret;
+
+    if (look->cur_path.len == 1 && look->cur_path.path_name[0] == '.') {
+        return 0;
+    }
+    if (look->cur_path.len == 2 && look->cur_path.path_name[0] == '.' &&
+        look->cur_path.path_name[1] == '.') {
+        switch_to_parent_dir(look);
+        return 0;
+    }
+
+    ret = lookup_file_in_pdentry(look, &mnt, &dentry);
+    if (ret < 0) {
+        return ret;
+    }
+    follow_mount(&mnt, &dentry);
+    node = dentry->file_node;
+    if (node == NULL) {
+        return -ENOENT;
+    }
+
+    if ((flags & LOOKUP_FOLLOW) && S_ISLNK(node->node_mode)) {
+        ret = xos_follow_symlink(look, dentry, parent_mnt, parent, remainder);
+        return ret < 0 ? ret : RET_SYMLINK_RESOLVED;
+    }
+    if ((flags & LOOKUP_DIRECTORY) && !S_ISDIR(node->node_mode)) {
+        return -ENOTDIR;
+    }
+
+    look->look_mnt = mnt;
+    look->look_dentry = dentry;
+    return 0;
+}
+
+/* 遍历中间分量，停在最后一个分量的父目录；不修改输入字符串。 */
+static int walk_parent_components(const char *path_name, lookup_path_t *look)
+{
+    const char *p = path_name;
+    const char *component;
+    xinode *node;
+    int ret;
+
+    while (*p == '/') {
+        p++;
+    }
+    if (*p == '\0') {
+        look->path_type = PATH_ROOT;
+        return RET_ROOT;
+    }
+
+    for (;;) {
+        node = look->look_dentry->file_node;
+        if (node == NULL || !S_ISDIR(node->node_mode)) {
+            return -ENOTDIR;
+        }
+
+        component = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        look->cur_path.path_name = (unsigned char *)component;
+        look->cur_path.len = p - component;
+        if (*p == '\0') {
+            return RET_NORMAL_COMPONET;
+        }
+
+        /* 保留末尾斜杠信息，/home///test 的连续分隔符只跳过一次。 */
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            return RET_LASTER_SLASH;
+        }
+
+        /* 中间分量必须可作为目录继续遍历；其中的符号链接总要跟随。 */
+        ret = walk_path_component(look, p, LOOKUP_FOLLOW | LOOKUP_DIRECTORY);
+        if (ret != 0) {
+            return ret;
+        }
+        look->file_dentry = look->look_dentry;
+    }
+}
 
 
+
+/*
+ * 调用前，look_mnt/look_dentry 已指向查找起点（绝对路径为进程根目录）。
+ * 先遍历中间分量，再按 flags 处理最后一个分量。例如 /home/wcy：
+ *   遍历后：look_dentry 指向 home，cur_path 描述 wcy。
+ *   普通查找：继续查找 wcy，look_dentry 指向最终目标（跟随挂载）。
+ *   LOOKUP_PARENT：停在 home，仅将 wcy 的名字记录到 last_path。
+ * 中间符号链接的递归查找可能已处理整条剩余路径，此时直接返回。
+ */
+
+int real_lookup_path(char *path_name, lookup_path_t *look_path)
+{
+    int walk_result;
+    int saved_flags;
+    int ret;
+
+    walk_result = walk_parent_components(path_name, look_path);
+    if (walk_result < 0) {
+        return walk_result;
+    }
+
+    /* 已由符号链接递归完成查找，或路径只有 '/'，无需再处理末分量。 */
+    if (walk_result == RET_SYMLINK_RESOLVED || walk_result == RET_ROOT) {
+        return 0;
+    }
+    if (look_path->flags & LOOKUP_PARENT) {
+        return store_final_component(look_path);
+    }
+
+    saved_flags = look_path->flags;
+    if (walk_result == RET_LASTER_SLASH) {
+        /* 尾部 '/' 要求目标是目录，并跟随最后一个符号链接。
+         * 临时 flags 也供符号链接递归使用，处理完后恢复调用方选项。 */
+        look_path->flags |= LOOKUP_FOLLOW | LOOKUP_DIRECTORY;
+    }
+
+    ret = walk_path_component(look_path, NULL, look_path->flags);
+    look_path->flags = saved_flags;
+    if (ret < 0) {
+        printk(PT_DEBUG, "%s:%d,ret=%d\n\r", __FUNCTION__, __LINE__, ret);
+    }
+    return ret == RET_SYMLINK_RESOLVED ? 0 : ret;
+}
 
 int resolve_path(char *path_name, int flags,  lookup_path_t *look_path)
 {
