@@ -38,6 +38,8 @@
 #include "task.h"
 #include "xnode.h"
 #include "syscall.h"
+#include "namei.h"
+#include "uio.h"
 #include "xnode.h"
 /*
     user buf 
@@ -85,11 +87,92 @@ int sys_getcwd_org(char *user_buf,int buf_size)
 }
 
 
+/*
+    调用方持有文件系统锁，按目录项和挂载关系构建相对于进程根的路径快照。
+    不访问用户地址，也不自行加锁，供 getcwd 和挂载信息查询共同使用。
+*/
+int xos_path_snapshot(xdentry *entry, xmount_t *mount, xdentry *root,
+                       xmount_t *root_mount, char *path, unsigned int size)
+{
+    unsigned int position;
+    unsigned int hops = 0;
+    unsigned int index;
+    unsigned int length;
+    if(!path || size < 2 || !entry || !mount || !root || !root_mount){
+        return -EINVAL;
+    }
+    position = size - 1;
+    path[position] = 0;
+    while(entry != root || mount != root_mount){
+        if(!entry || !mount || ++hops > 1024){
+            return -ENOENT;
+        }
+        if(entry == mount->root_dentry){
+            if(!mount->mount_parent || mount == mount->mount_parent){
+                return -ENOENT;
+            }
+            entry = mount->mount_point;
+            mount = mount->mount_parent;
+            continue;
+        }
+        length = entry->file_name.len;
+        if(!length || !entry->parent_dentry || entry == entry->parent_dentry){
+            return -ENOENT;
+        }
+        if(length + 1 > position){
+            return -ENAMETOOLONG;
+        }
+        position -= length;
+        memcpy(path + position, entry->file_name.path_name, length);
+        path[--position] = '/';
+        entry = entry->parent_dentry;
+    }
+    if(position == size - 1){
+        path[--position] = '/';
+    }
+    length = size - position;
+    for(index = 0; index < length; index++){
+        path[index] = path[position + index];
+    }
+    return length;
+}
+
+/* 先在锁内取得完整快照，再解锁复制用户内存，避免缺页/COW 时占用目录操作锁。 */
+int do_sys_getcwd(char *user_buf, int buf_size)
+{
+    char path[512];
+    struct task_struct *task = get_current_task();
+    int result;
+    if(!user_buf){
+        return -EFAULT;
+    }
+    if(buf_size <= 0){
+        return -EINVAL;
+    }
+    fs_namespace_lock();
+    result = xos_path_snapshot(task->fs_context.curr_dentry, task->fs_context.curr_dentry_mount,
+                               task->fs_context.root_dentry, task->fs_context.root_dentry_mount,
+                               path, sizeof(path));
+    fs_namespace_unlock();
+    if(result < 0){
+        return result;
+    }
+    if(result > buf_size){
+        return -ERANGE;
+    }
+    if(copy_to_user(user_buf, path, result)){
+        return -EFAULT;
+    }
+    return result;
+}
+
+
+
+#if 0
+
 int do_sys_getcwd(char *user_buf,int buf_size)
 {
     int i = 0;
-    int j;
-    int copy_len;
     char path_name[512] = {0};
     char path_buf[12][128] = {0};
     struct xos_dentry  *dentry_node;
@@ -98,10 +181,6 @@ int do_sys_getcwd(char *user_buf,int buf_size)
     struct xos_dentry  *root_dentry;
     xmount_t  *root_mnt;
     struct task_struct *cur_task = get_current_task();
-    if(user_buf == NULL || buf_size <= 0){
-
-        return -1;
-    }
     dentry_node = cur_task->fs_context.curr_dentry;
     dentry_mnt = cur_task->fs_context.curr_dentry_mount;
     root_dentry = cur_task->fs_context.root_dentry;
@@ -112,6 +191,7 @@ int do_sys_getcwd(char *user_buf,int buf_size)
     
     printk(PT_RUN,"root_dentry->file_name = %s\n\r",root_dentry->file_name.path_name);
     printk(PT_RUN,"root_mnt.mount_point = %s\n\r",root_mnt->mount_point->file_name.path_name);
+
     while((dentry_node != root_dentry) ||(dentry_mnt != root_mnt))
     {
 
@@ -149,38 +229,27 @@ int do_sys_getcwd(char *user_buf,int buf_size)
             }
             
         }
-        if(i >= 12){
-            return -1;
-        }
          strcpy(path_buf[i],(const char*)(dentry_node->file_name.path_name));
          dentry_node = dentry_node->parent_dentry;
          i++;
         printk(PT_RUN," %s:%d,dentry_node->path_name=%s\n\r",__FUNCTION__,__LINE__,dentry_node->file_name.path_name);
     }
-    if(i == 0){
-        strcpy(path_name,"/");
-    }else{
-        for(j = i -1 ;j >=0;j--){
 
-            strcat(path_name,"/");
-            strcat(path_name,path_buf[j]);
+    for(;i >=0 ;i--){
+        strcat(path_name, path_buf[i]);
+        if(strcmp(path_buf[i],"/")){
+            strcat(path_name, "/");
         }
-        
     }
+    
+    printk(PT_DEBUG,"path_name = %s\n\r",path_name);
 
-//    printk(PT_WARRING,"path_name = %s\n\r",path_name);
-    copy_len = strlen(path_name) + 1;
-    if(copy_len > buf_size){
-        return -1;
-    }
 
-    memcpy(user_buf,path_name,copy_len); //wo temporarily use memcpy
-    return copy_len;
+    return 0;
 }
 
 
 
-#if 0
 int sys_getcwd_2(char *user_buf,int buf_size)
 {
     int i = 0;

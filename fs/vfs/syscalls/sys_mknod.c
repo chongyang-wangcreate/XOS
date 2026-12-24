@@ -28,6 +28,7 @@
 #include "xos_mutex.h"
 #include "bit_map.h"
 #include "fs.h"
+#include "namei.h"
 #include "xos_cache.h"
 #include "mount.h"
 #include "tick_timer.h"
@@ -96,7 +97,7 @@ int check_mknod(xdentry *son_node_dentry,xinode *parent_node,int mode,devno_t de
     return ret;
 }
 
-int do_mknod(int dir_fd, const char  *pathname, int mode,devno_t dev)
+static int do_mknod_locked(int dir_fd, const char  *pathname, int mode,devno_t dev)
 {
     int ret;
     lookup_path_t look_path = {0};
@@ -152,6 +153,15 @@ int do_mknod(int dir_fd, const char  *pathname, int mode,devno_t dev)
     /* 缓存目录项由父目录持有；这里未取得额外引用，不能 dput。 */
 	return ret;
 
+}
+
+int do_mknod(int dir_fd, const char *pathname, int mode, devno_t dev)
+{
+    int result;
+    fs_namespace_lock();
+    result = do_mknod_locked(dir_fd, pathname, mode, dev);
+    fs_namespace_unlock();
+    return result;
 }
 
 int  sys_mknod(const char *pathname,mode_t mode,devno_t dev)

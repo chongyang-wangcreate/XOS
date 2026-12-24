@@ -33,9 +33,14 @@
 #include "path.h"
 #include "xdentry.h"
 #include "xos_file.h"
+#include "namei.h"
 
 
 
+/*
+    检查描述符的读能力，再分派到具体文件或设备的 read 操作。
+    普通文件读取与写入共用全局锁，避免读取期间文件数据被并发修改。
+*/
 ssize_t do_sys_read(int fd,void *buf,ssize_t count)
 {
     struct file *cur_file;
@@ -46,15 +51,32 @@ ssize_t do_sys_read(int fd,void *buf,ssize_t count)
     if (fd < 0){
         return -EBADF;
     }
+    if(count < 0){
+        return -EINVAL;
+    }
     /*
         Check file permissions  very important
     */
     if (cur_file->f_mode & FMODE_READ){
-        if(cur_file->f_ops->read){
-            return cur_file->f_ops->read(cur_file, buf, count, &cur_file->f_pos);
+        if(cur_file->f_ops && cur_file->f_ops->read){
+            ssize_t result;
+            int regular = cur_file->f_dentry && cur_file->f_dentry->file_node &&
+                          S_ISREG(cur_file->f_dentry->file_node->node_mode);
+            /*
+                只为普通文件持锁。串口和管道可能等待输入，不能在等待时
+                占住文件系统全局锁，否则会阻塞其他文件操作。
+            */
+            if(regular){
+                fs_namespace_lock();
+            }
+            result = cur_file->f_ops->read(cur_file, buf, count, &cur_file->f_pos);
+            if(regular){
+                fs_namespace_unlock();
+            }
+            return result;
         }
     }
 
-    return 0;
+    return -EBADF;
 }
 

@@ -27,6 +27,7 @@
 #include "bit_map.h"
 #include "xos_cache.h"
 #include "fs.h"
+#include "namei.h"
 #include "mount.h"
 #include "tick_timer.h"
 #include "task.h"
@@ -151,7 +152,7 @@ int check_create_fdir_node(xdentry *son_node_dentry,xinode *parent_node,int mode
     mode 指示当前要创建目录
 
 */
-int do_mkdirat(int dir_fd, const char  *pathname, int mode)
+static int do_mkdirat_locked(int dir_fd, const char  *pathname, int mode)
 {
     int ret;
     lookup_path_t look_path = {0};
@@ -180,8 +181,12 @@ int do_mkdirat(int dir_fd, const char  *pathname, int mode)
     if (!S_ISDIR(parent_node->node_mode)) {
         return -ENOTDIR;
     }
-    if (IS_RDONLY(parent_node)) {
+    if (IS_RDONLY(parent_node) || (look_path.look_mnt->mnt_flags & MNT_READONLY)) {
         return -EROFS;
+    }
+    ret = inode_permission(parent_node, MAY_WRITE | MAY_EXEC);
+    if(ret < 0){
+        return ret;
     }
     if (!parent_node->inode_ops || !parent_node->inode_ops->mkdir) {
         return -EPERM;
@@ -197,7 +202,7 @@ int do_mkdirat(int dir_fd, const char  *pathname, int mode)
         return ret;
     }
     printk(PT_RUN,"%s:%d\n\r",__FUNCTION__,__LINE__);
-    ret = check_create_fdir_node(son_file_dentry,parent_node,mode);
+    ret = check_create_fdir_node(son_file_dentry,parent_node,mode & S_IALLUGO);
     /* 缓存目录项由父目录持有；这里未取得额外引用，不能 dput。 */
     return ret;
 }
@@ -205,6 +210,15 @@ int do_mkdirat(int dir_fd, const char  *pathname, int mode)
 /*
     专门为内核态封装的mkdir
 */
+int do_mkdirat(int dir_fd, const char *pathname, int mode)
+{
+    int result;
+    fs_namespace_lock();
+    result = do_mkdirat_locked(dir_fd, pathname, mode);
+    fs_namespace_unlock();
+    return result;
+}
+
 int xos_mkdir(const char *pathname, int mode)
 {
     return do_mkdirat(AT_FDCWD, pathname, mode);
@@ -216,8 +230,7 @@ int xos_mkdir(const char *pathname, int mode)
 int sys_mkdir(const char *pathname, int mode)
 {
     char *kernel_path;
-    uint32 length;
-    int ret = -ENAMETOOLONG;
+    int ret;
 
     if (pathname == NULL) {
         return -EFAULT;
@@ -226,21 +239,9 @@ int sys_mkdir(const char *pathname, int mode)
     if (kernel_path == NULL) {
         return -ENOMEM;
     }
-    /* 按字节拷贝，避免一次复制跨越未映射页或越过字符串结尾。 */
-    for (length = 0; length <= XOS_MKDIR_PATH_MAX; length++) {
-        if (copy_from_user(&kernel_path[length], pathname + length, 1) != 0) {
-            ret = -EFAULT;
-            break;
-        }
-
-        if (kernel_path[length] == '\0') {
-            if (length == XOS_MKDIR_PATH_MAX) {
-                ret = -ENAMETOOLONG;
-            } else {
-                ret = xos_mkdir(kernel_path, mode);
-            }
-            break;
-        }
+    ret = copy_user_path(kernel_path, pathname, XOS_MKDIR_PATH_MAX);
+    if(ret >= 0){
+        ret = xos_mkdir(kernel_path, mode & ~current_task->creation_mask);
     }
     xos_kfree(kernel_path);
     return ret;
