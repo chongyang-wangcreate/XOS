@@ -23,6 +23,10 @@ enum{
     NR_WAITPID,
     NR_GETPPID,
     NR_GETTGID,
+    NR_RMDIR,
+    NR_RENAME,
+    NR_UNLINK,
+    NR_RMTREE,
     NR_MAX
 
 };

@@ -159,6 +159,9 @@ FS_OBJ = \
     fs/vfs/syscalls/sys_mkdir.o\
     fs/vfs/syscalls/sys_mknod.o\
     fs/vfs/syscalls/sys_open.o\
+    fs/vfs/syscalls/sys_rename.o\
+    fs/vfs/syscalls/sys_unlink.o\
+    fs/vfs/syscalls/sys_rmdir.o\
     fs/vfs/syscalls/sys_read.o\
     fs/vfs/syscalls/sys_write.o\
     fs/vfs/syscalls/sys_getcwd.o\
@@ -170,6 +173,7 @@ USER_OBJ = \
     usr/usys.o \
     usr/shell_init.o\
     usr/shell_cmd.o\
+    usr/shell_basic.o\
     usr/shell.o\
     usr/libc/sleep.o\
     usr/libc/open.o\
@@ -177,6 +181,10 @@ USER_OBJ = \
     usr/libc/write.o\
     usr/libc/dup.o\
     usr/libc/mkdir.o\
+    usr/libc/unlink.o\
+    usr/libc/rmdir.o\
+    usr/libc/rename.o\
+    usr/libc/rmtree.o\
     usr/libc/fork.o\
     usr/libc/exec.o\
     usr/libc/process.o\

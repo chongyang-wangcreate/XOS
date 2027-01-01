@@ -50,23 +50,7 @@ extern void show_pt_regs(const struct pt_regs *regs);
 extern void user_page_mapping(uint64_t *pg_dir, void *virt_addr,
                                     uint64_t phy_addr, unsigned long size,
                                     int prot);
-/*
-    The Exception Class (EC) is part of the ESR, which indicates the type of exception that occurred. The EC is a 6-bit field within the ESR register and is located in bits [31:26] of the ESR.
 
-    Here are the exception classes (EC values) that the ARMv8 architecture defines:
-
-    0x00: Reset (Exception due to reset)
-    0x01: Unknown (Synchronous) (This is used for synchronous exceptions that do not fall into any other category)
-    0x02: IRQ (Interrupt Request) (Normal interrupt)
-    0x03: FIQ (Fast Interrupt Request) (Fast interrupt)
-    0x04: SError (System Error) (Indicates a system error exception)
-    0x06: IABT (Instruction Abort) (Abort exception caused by a bad instruction fetch)
-    0x07: DABT (Data Abort) (Abort exception caused by a bad data access)
-    0x08: IRQ (Interrupt Request) (Interrupt service routine handling)
-    0x09: FIQ (Fast Interrupt Request) (Fast interrupt service routine handling)
-    0x0F: Breakpoint Exception (Indicates a breakpoint exception)
-
-*/
 static inline uint64_t get_exce_from_esr(uint64_t esr)
 {
     return ((esr >> 26) & 0x3F);

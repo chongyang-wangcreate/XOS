@@ -83,15 +83,17 @@ static int fork_copy_present_pages(struct task_struct *child,
                                    struct vm_area_struct *vma,
                                    int mark_parent)
 {
+    pgd_t *pgd;
+    pmd_t *pmd_base;
+    pmd_t *pmd;
+    pte_t *pte_base;
+    pte_t *pte;
+    uint64 pmd_end;
+
     uint64 va = ALIGN_DOWN(vma->vm_start, PAGE_SIZE);
     uint64 end = ALIGN_UP(vma->vm_end, PAGE_SIZE);
     while (va < end) {
-        pgd_t *pgd = &parent->task_pgd[PGD_IDX(va)];
-        pmd_t *pmd_base;
-        pmd_t *pmd;
-        pte_t *pte_base;
-        pte_t *pte;
-        uint64 pmd_end;
+        pgd = &parent->task_pgd[PGD_IDX(va)];
 
         if (!fork_entry_is_table(*pgd)) {
             va = ALIGN_UP(va + 1, PGD_ENTRY_SIZE);
@@ -178,6 +180,7 @@ int copy_task_struct(struct task_struct *child,  struct task_struct *parent)
     child->ppid = parent->pid;
     child->tid = child->pid;
     child->state = TSTATE_READY;
+    child->wait_child_pid = 0;
     child->exit_code = 0;
     child->on_cpu = 0;
     child->need_switch = 0;
@@ -328,11 +331,17 @@ fail_alloc_mm:
     return ret;
 }
 
+/*
+    子进程获得独立的描述符表，但每个已打开槽位仍引用父进程的 struct file，
+    因而共享文件偏移和打开状态；每个继承槽位都要增加一次文件引用。
+    复制后重新初始化子进程锁，并把位图指针改为子进程自己的存储。
+*/
 void copy_files(struct task_struct *child,  struct task_struct *parent)
 {
     int fd;
 
-    memcpy(&child->fs_context,&parent->fs_context,sizeof(parent->fs_context));
+    init_fs_context(parent, child);
+    xos_spinlock(&parent->files_set.file_lock);
     memcpy(&child->files_set,&parent->files_set,sizeof(parent->files_set));
     xos_spinlock_init(&child->fs_context.lock);
     xos_spinlock_init(&child->files_set.file_lock);
@@ -346,6 +355,7 @@ void copy_files(struct task_struct *child,  struct task_struct *parent)
         }
         xos_file_get(filp);
     }
+    xos_unspinlock(&parent->files_set.file_lock);
     
 }
 
@@ -425,9 +435,8 @@ int do_clone(int clone_flags, struct pt_regs *parent_regs)
         goto fail_copy_process;
     }
     /*
-      The user return frame belongs to the current syscall exception, not
-      to task_struct::cpu_context.  Copy it explicitly so the child
-      memcpy(child->kstack, parent->kstack, 2*PAGE_SIZE);
+      The user return frame belongs to the current pt_frame, not
+      to task_struct::cpu_context.  
      */
     memcpy(ptr, parent_regs, sizeof(*ptr));
     kstack->thread_val.p_task = child;

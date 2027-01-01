@@ -30,6 +30,7 @@
 #include "xos_cache.h"
 #include "xos_vfs.h"
 #include "fs.h"
+#include "namei.h"
 #include "xos_char_dev.h"
 #include "xos_block_dev.h"
 //#include "xos_ramfs.h"
@@ -253,6 +254,9 @@ xinode_ops_t ramfs_dir_fnode_ops = {
     .create     = ramfs_create,
     .mkdir		= ramfs_mkdir,
     .lookup		= ramfs_lookup,
+    .unlink     = ramfs_unlink,
+    .rename     = ramfs_rename,
+    .rmdir      = ramfs_rmdir,
 
 };
 
@@ -363,7 +367,6 @@ int ramfs_new_fnode(xinode *parent_node, xdentry *dentry_cache,
                 fnode->node_mode |= S_ISGID;
         }
         dentry_cache->file_node = fnode;
-        dentry_cache->ref_count++;  /*增加目录引用计数*/
         printk(PT_RUN,"%s:%d,fnode_addr=%lx,inode_dentry=%s,parent_node_ops_add=%lx\n\r",__FUNCTION__,__LINE__,(unsigned long)fnode,dentry_cache->file_name.path_name,(unsigned long)dentry_cache->file_node->inode_ops);
         
         printk(PT_RUN,"%s:%d,parent_node=%s,parent_node_addr=%lx\n\r",__FUNCTION__,__LINE__,dentry_cache->file_name.path_name,(unsigned long)parent_node);

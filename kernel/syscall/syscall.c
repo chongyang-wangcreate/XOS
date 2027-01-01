@@ -42,7 +42,7 @@
 #include "syscall.h"
 
 
-typedef int(*sys_call_fun)(struct pt_regs *regs);
+typedef long(*sys_call_fun)(struct pt_regs *regs);
 
 
 enum{
@@ -58,13 +58,13 @@ enum{
     需要做相应更改，如果更改了，当前这个regs 父进程regs
 */
 
-int do_syscall_fork(struct pt_regs *regs){
+long do_syscall_fork(struct pt_regs *regs){
 
     int clone_flags = 0;
     return do_clone(clone_flags,regs);
 
 }
-int do_syscall_open(struct pt_regs *regs)
+long do_syscall_open(struct pt_regs *regs)
 {
     /*
         待实现copy_from_user
@@ -78,7 +78,8 @@ int do_syscall_open(struct pt_regs *regs)
     mode = regs->regs[2];
     return do_sys_open(path_name,flags, mode);
 }
-int do_syscall_read(struct pt_regs *regs){
+
+long do_syscall_read(struct pt_regs *regs){
 
     ssize_t ret;
     int fd = regs->regs[0];
@@ -88,7 +89,7 @@ int do_syscall_read(struct pt_regs *regs){
     return ret;
 }
 
-int do_syscall_write(struct pt_regs *regs){
+long do_syscall_write(struct pt_regs *regs){
 
     ssize_t ret;
     int fd = regs->regs[0];
@@ -100,7 +101,7 @@ int do_syscall_write(struct pt_regs *regs){
 }
 
 
-int do_syscall_sleep(struct pt_regs *regs){
+long do_syscall_sleep(struct pt_regs *regs){
 
     unsigned int seconds = regs->regs[1];
     
@@ -109,14 +110,14 @@ int do_syscall_sleep(struct pt_regs *regs){
 }
 
 
-int do_syscall_getcwd(struct pt_regs *regs){
+long do_syscall_getcwd(struct pt_regs *regs){
 
     char *buf = (char*)regs->regs[0];
     int buf_size = regs->regs[1];
     return do_sys_getcwd(buf,buf_size);
 }
 
-int do_syscall_chdir(struct pt_regs *regs){
+long do_syscall_chdir(struct pt_regs *regs){
 
     char *buf = (char*)regs->regs[0];
     
@@ -125,14 +126,14 @@ int do_syscall_chdir(struct pt_regs *regs){
     return 0;
 }
 
-int do_syscall_dup(struct pt_regs *regs){
+long do_syscall_dup(struct pt_regs *regs){
 
     int old_fd = (int)regs->regs[0];
     return  do_sys_dup(old_fd);
 
 }
 
-int do_syscall_mkdir(struct pt_regs *regs){
+long do_syscall_mkdir(struct pt_regs *regs){
 
     const char* path_name = (char*)regs->regs[0];
     int mode = (int)regs->regs[1];
@@ -140,14 +141,14 @@ int do_syscall_mkdir(struct pt_regs *regs){
 
 }
 
-int do_syscall_getstat(struct pt_regs *regs){
+long do_syscall_getstat(struct pt_regs *regs){
 
     const char* path_name = (char*)regs->regs[0];
     struct kstat *stat = (struct kstat *)regs->regs[1];
     return sys_user_getstat(path_name, stat);
 }
 
-int do_syscall_readdir(struct pt_regs *regs){
+long do_syscall_readdir(struct pt_regs *regs){
 
     int fd = (int)regs->regs[0];
     struct xos_dirent64 *dirent = (void*)regs->regs[1];
@@ -156,7 +157,7 @@ int do_syscall_readdir(struct pt_regs *regs){
 
 }
 
-int do_syscall_llseek(struct pt_regs *regs)
+long do_syscall_llseek(struct pt_regs *regs)
 {
     int fd = (int)regs->regs[0];
     loff_t offset = (loff_t)regs->regs[1];
@@ -164,24 +165,24 @@ int do_syscall_llseek(struct pt_regs *regs)
     return do_sys_llseek(fd,offset,whence);
 }
 
-int do_syscall_chmod(struct pt_regs *regs)
+long do_syscall_chmod(struct pt_regs *regs)
 {
     const char* path_name = (char*)regs->regs[0];
     int mode = (int)regs->regs[1];
     return do_sys_chmod(path_name,mode);
 }
 
-int do_syscall_getpid(struct pt_regs *regs)
+long do_syscall_getpid(struct pt_regs *regs)
 {
     return do_sys_getpid();
 }
 
-int do_syscall_getppid(struct pt_regs *regs)
+long do_syscall_getppid(struct pt_regs *regs)
 {
     return do_sys_getppid();
 }
 
-int do_syscall_execve(struct pt_regs *regs)
+long do_syscall_execve(struct pt_regs *regs)
 {
     const char *pathname = (const char *)regs->regs[0];
     char *const *argv = (char *const *)regs->regs[1];
@@ -189,13 +190,13 @@ int do_syscall_execve(struct pt_regs *regs)
     return do_sys_execve(pathname,argv,envp,regs);
 }
 
-int do_syscall_exit(struct pt_regs *regs)
+long do_syscall_exit(struct pt_regs *regs)
 {
     do_sys_exit((int)regs->regs[0]);
     return 0;
 }
 
-int do_syscall_waitpid(struct pt_regs *regs)
+long do_syscall_waitpid(struct pt_regs *regs)
 {
     return do_sys_waitpid((int)regs->regs[0],
                           (int *)regs->regs[1],
@@ -203,9 +204,29 @@ int do_syscall_waitpid(struct pt_regs *regs)
 }
 
 
-int do_syscall_gettgid(struct pt_regs *regs)
+long do_syscall_gettgid(struct pt_regs *regs)
 {
     return do_sys_gettgid();
+}
+
+long do_syscall_rmdir(struct pt_regs *regs)
+{
+    return do_sys_rmdir((const char *)regs->regs[0]);
+}
+
+long do_syscall_rename(struct pt_regs *regs)
+{
+    return do_sys_rename((const char *)regs->regs[0], (const char *)regs->regs[1]);
+}
+
+long do_syscall_unlink(struct pt_regs *regs)
+{
+    return do_sys_unlink((const char *)regs->regs[0]);
+}
+
+long do_syscall_rmtree(struct pt_regs *regs)
+{
+    return do_sys_rmtree((const char *)regs->regs[0]);
 }
 
 
@@ -229,13 +250,17 @@ sys_call_fun syscall_tabs[128] = {
     [NR_WAITPID] = do_syscall_waitpid,
     [NR_GETPPID] = do_syscall_getppid,
     [NR_GETTGID] = do_syscall_gettgid,
+    [NR_RMDIR] = do_syscall_rmdir,
+    [NR_RENAME] = do_syscall_rename,
+    [NR_UNLINK] = do_syscall_unlink,
+    [NR_RMTREE] = do_syscall_rmtree,
 
 };
 
 
-int sys_call_entry(int sys_call_no,struct pt_regs *regs)
+long sys_call_entry(int sys_call_no,struct pt_regs *regs)
  {
-     int ret;
+     long ret;
      printk(PT_RUN,"%s:%d,sys_call_no=%d\n\r",__FUNCTION__,__LINE__,sys_call_no);
      if(sys_call_no < 0 || sys_call_no >= NR_MAX ||
         syscall_tabs[sys_call_no] == NULL){

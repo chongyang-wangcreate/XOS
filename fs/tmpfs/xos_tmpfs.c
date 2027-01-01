@@ -32,6 +32,7 @@
 #include "xos_cache.h"
 #include "xos_vfs.h"
 #include "fs.h"
+#include "namei.h"
 #include "xos_char_dev.h"
 #include "stat.h"
 #include "path.h"
@@ -42,6 +43,7 @@
 #include "uio.h"
 #include "xos_file.h"
 #include "xnode.h"
+#include "xos_fcntl.h"
 
 enum{
     IO_READ,
@@ -78,6 +80,7 @@ typedef struct kio {
 #define MAX_PAGE_NR  246
 #define BLOCK_SIZE   4096
 xos_page_t tmpfs_block[5][BLOCK_SIZE];
+static  char zero_page[PAGE_SIZE];
 
 /*
     xos  定义了 dentry_cache   ,xnode_cache,等，
@@ -135,6 +138,7 @@ int tmpfs_new_fnode(xinode *parent_node, xdentry *dentry_cache,
     int mode, devno_t dev)
 {
     xinode *fnode;
+    struct task_struct *task;
     int error = -ENOSPC;
     /*
         防并发操作
@@ -142,13 +146,16 @@ int tmpfs_new_fnode(xinode *parent_node, xdentry *dentry_cache,
     printk(PT_DEBUG,"%s:%d,dentry_cache->file_name.path_name=%s\n\r",__FUNCTION__,__LINE__,dentry_cache->file_name.path_name);
     fnode = alloc_tmpfs_node_init(parent_node->p_super, mode, dev);
     if (fnode) {
+        task = current_task;
+        fnode->uid = task ? task->credentials.euid : 0;
+        fnode->gid = task ? task->credentials.egid : 0;
         if (parent_node->node_mode & S_ISGID) {
                 fnode->gid = parent_node->gid;
-                if (S_ISDIR(mode))
+                if (S_ISDIR(mode)){
                 fnode->node_mode |= S_ISGID;
+                }
         }
         dentry_cache->file_node = fnode;
-        dentry_cache->ref_count++;  /*增加目录引用计数*/
         printk(PT_DEBUG,"%s:%d,fnode_addr=%lx,inode_dentry=%s,parent_node_ops_add=%lx\n\r",__FUNCTION__,__LINE__,(unsigned long)fnode,dentry_cache->file_name.path_name,(unsigned long)dentry_cache->file_node->inode_ops);
         
         printk(PT_DEBUG,"%s:%d,parent_node=%s,parent_node_addr=%lx\n\r",__FUNCTION__,__LINE__,dentry_cache->file_name.path_name,(unsigned long)parent_node);
@@ -159,10 +166,32 @@ int tmpfs_new_fnode(xinode *parent_node, xdentry *dentry_cache,
 }
 
 
+void xos_clear_cached_pages(xinode *node)
+{
+    xos_page_t *page;
+    dlist_t *head = &node->cache_space.page_list_head;
+    for(;;){
+        xos_spinlock(&node->cache_space.pg_lock);
+        if(list_is_empty(head)){
+            xos_unspinlock(&node->cache_space.pg_lock);
+            break;
+        }
+        page = list_entry(head->next, xos_page_t, attach_cache_list);
+        list_del(&page->attach_cache_list);
+        node->cache_space.nr_pages--;
+        xos_unspinlock(&node->cache_space.pg_lock);
+        xos_free_page((void *)PHY_TO_VIRT(XOS_PAGE_TO_PHY(page)));
+    }
+}
+
 int tmpfs_open(struct xos_inode *fs_node, struct file * filp)
 {
     printk(PT_DEBUG,"%s:%d\n\r",__FUNCTION__,__LINE__);
     filp->private_data = fs_node;
+    if((filp->f_flags & O_TRUNC) && (filp->f_mode & FMODE_WRITE)){
+        xos_clear_cached_pages(fs_node);
+        fs_node->file_size = 0;
+    }
     return 0;
 }
 int tmpfs_create(struct xos_inode *parent_node,struct xos_dentry *inode_dentry,int mode, struct fs_path_lookup *lookup)
@@ -232,62 +261,43 @@ static struct xos_dentry * tmpfs_lookup (struct xos_inode *parent_node,struct xo
 */
 struct page_desc *get_cache_page(xinode *x_node,unsigned long index, void *data,int mode)
 {
-    /*
-    if(index > MAX_PAGE_NR){
-        return NULL;
-    }
-    return tmpfs_block[index];
-    */
-    dlist_t *pg_list_head;
-    xos_spinlock_t *pg_lock;
-    dlist_t *pg_list_cur;
-    xos_page_t *pg_cur;
-    pg_list_head = &x_node->cache_space.page_list_head;
-    pg_lock = &x_node->cache_space.pg_lock;
-    if(mode == IO_READ){
-        if(!is_empty_page_cache(pg_list_head)){
-        xos_spinlock(pg_lock);
-        list_for_each(pg_list_cur, pg_list_head){
-            pg_cur = list_entry(pg_list_cur, xos_page_t, attach_cache_list);
-            if(pg_cur->page_num == index){
-                xos_unspinlock(pg_lock);
-                return pg_cur;
-            }
-        }
-        xos_unspinlock(pg_lock);
-        return NULL;
-    }else if(mode == IO_WRITE){
+    dlist_t *head = &x_node->cache_space.page_list_head;
+    xos_spinlock_t *lock = &x_node->cache_space.pg_lock;
+    dlist_t *cursor;
+    xos_page_t *page;
+    xos_page_t *allocated = NULL;
+    void *address;
 
-                if(!is_empty_page_cache(pg_list_head)){
-                xos_spinlock(pg_lock);
-                list_for_each(pg_list_cur, pg_list_head){
-                    pg_cur = list_entry(pg_list_cur, xos_page_t, attach_cache_list);
-                    if((!pg_cur->idle_flags)&&(pg_cur->page_num == index)){
-                        xos_unspinlock(pg_lock);
-                        return pg_cur;
-                    }
+    for(;;){
+        xos_spinlock(lock);
+        list_for_each(cursor, head){
+            page = list_entry(cursor, xos_page_t, attach_cache_list);
+            if(page->page_num == index){
+                xos_unspinlock(lock);
+                if(allocated){
+                    xos_free_page((void *)PHY_TO_VIRT(XOS_PAGE_TO_PHY(allocated)));
                 }
-                xos_unspinlock(pg_lock);
-        }else{
-                pg_cur = xos_get_free_page(0, 0);
-                /*
-                    page_init
-                */
-                pg_cur->order = 0;
-                pg_cur->idle_flags = 1;
-                pg_cur->page_num =  index;  /*当前page 在address space 编号*/
-                xos_spinlock(pg_lock);
-                list_add_back(&pg_cur->attach_cache_list, pg_list_head);
-                x_node->cache_space.nr_pages++;
-                xos_unspinlock(pg_lock);
-                return pg_cur;
-
+                return page;
             }
-
         }
+        if(allocated){
+            list_add_back(&allocated->attach_cache_list, head);
+            x_node->cache_space.nr_pages++;
+            xos_unspinlock(lock);
+            return allocated;
+        }
+        xos_unspinlock(lock);
+        if(mode != IO_WRITE){
+            return NULL;
+        }
+        address = xos_get_free_page(0, 0);
+        if(!address){
+            return NULL;
+        }
+        allocated = XOS_PFN_TO_PAGE((V2P(address) >> PAGE_SHIFT));
+        allocated->page_num = index;
+        memset(address, 0, PAGE_SIZE);
     }
-
-    return NULL;
 }
 
 
@@ -313,212 +323,142 @@ static void *get_virt_addr_by_page(struct page_desc *page)
     return kaddr;
 }
 
-static int copy_page_data_to_user(kio_t *desc, struct page_desc *page,
-            unsigned long offset, unsigned long size)
+
+
+long tmpfs_read(struct file *filp, char *buf, size_t count, long *position)
 {
-    unsigned long left_size, count = desc->uio_seg.left_size;
-    unsigned long un_copy_size;
-    void *kaddr;
-    if (size > count)
-        size = count;
-
-
-    kaddr = get_virt_addr_by_page(page);
-    /**
-     * 复制页中的数据到用户态空间.
-     */
-    un_copy_size = copy_to_user(desc->uio_seg.buf_base, kaddr + offset, size);
-    /*
-        返回值未成功复制到用户态字节数
-    */
-
-    if (un_copy_size) {
-        size -= un_copy_size;
-    }
-    /**
-        * uio的字段.
-    */
-    desc->uio_seg.left_size = count - size;
-    desc->uio_seg.read_size += size;
-    desc->uio_seg.buf_base += size;
-    left_size = size;
-    
-    return left_size;
-}
-
-static int copy_user_data_to_kpage(kio_t *desc, struct page_desc *page,
-        unsigned long offset, unsigned long size)
-{
-    unsigned long left, count = desc->uio_seg.left_size;
-    char *kaddr;
-
-    if (size > count)
-        size = count;
-
-    /**
-    * page 申请函数get_free_page
-    */
-    kaddr = get_virt_addr_by_page(page);
-    /**
-    * 复制用户态空间数据到页地址空间
-    */
-    left = copy_from_user(kaddr + offset,desc->uio_seg.buf_base, size);
-
-
-    if (left) {
-        size -= left;
-    }
-    /**
-    * uio的字段.
-    */
-    desc->uio_seg.left_size = count - size;
-    desc->uio_seg.read_size += size;
-    desc->uio_seg.buf_base += size;
-
-    return size;
-}
-
-/*
-    1. 通过ppos 获取当前页编号和页内偏移
-    2. 找到对应页address_space_cache
-*/
-long tmpfs_read(struct file *filp, char  *buf, size_t read_size, long *ppos)
-{
-    int ret = 0;
-    u32 file_size = 0;
-    /*
-    uio_msg_t uio;
-    uio.base = buf;
-    uio.len = count;
-    */
-    kio_t  new_kio;
-    unsigned long offset;
-    unsigned long pg_index;
+    xinode *node = filp->f_dentry->file_node;
     struct page_desc *page;
-//    int start_page_idx = *ppos/BLOCK_SIZE;
-    int end_page_idx;
-    int left_size;
-    unsigned long read_left_bytes;
-    file_size = filp->f_dentry->file_node->file_size;
-    end_page_idx = file_size/BLOCK_SIZE;
+    char *source;
+    uint64 uncopied_bytes;
+    size_t done = 0;
+    uint64 offset;
+    size_t chunk;
 
-    if ((filp->f_pos + read_size) > file_size){
-        left_size = file_size - filp->f_pos;
-        if(left_size == 0){
-            return -1; //已经到文件末尾
-        }
-        read_size = left_size;
+    if(*position < 0){
+        return -EINVAL;
     }
-    
-    pg_index = *ppos >> PAGE_SHIFT;
-    offset = *ppos & ~(PAGE_SIZE -1);
-    /*
-        loop  from pg_index to end_page_index
-        find 
-    */    
-    new_kio.uio_seg.buf_base = buf;  /*user buf*/
-    new_kio.uio_seg.len = read_size; /*the number of bytes to be read*/
-    new_kio.uio_seg.left_size = read_size; 
-    do{
-
-        read_left_bytes = PAGE_SIZE;
-        if(pg_index > end_page_idx){
-            goto end_loop;
-         }
-        read_left_bytes = read_left_bytes - offset;  /*offset 页内偏移*/
-        page = get_cache_page(filp->f_dentry->file_node,pg_index, filp,IO_READ); /*get page by page_index*/
-
-        /*
-            file 和page  attach
-            copy_page_data_to_user
-        */
-        ret = copy_page_data_to_user(&new_kio, page, offset, read_left_bytes);
-        offset += ret;
-        pg_index += offset >> PAGE_SHIFT; /*超过4K 跳到下一页*/
-        offset &= ~(PAGE_SIZE -1);
-    }while (ret == read_left_bytes && new_kio.uio_seg.left_size);
-end_loop:
-        /**
-         * 更新文件位置
-         */
-        *ppos = ((long) pg_index << PAGE_SHIFT) + offset;
-
-    return ret;
-}
-
-
-
-/*
-    
-    第一版本我设计的tmpfs 非常简单，没有引入page ,直接就是block_buf
-    pos 偏移，index  ,segment 块，受linux 影响重新设计
-    缓存page 管理
-    文件权限操作暂未实现
-*/
-long tmpfs_write(struct file *filp, const char  *buf, size_t write_size, long *ppos)
-{
-    /*
-        获取filp->size 
-    */
-    kio_t  new_kio;
-    struct page_desc *page;
-    new_kio.uio_seg.buf_base = (void*)buf;
-    new_kio.uio_seg.len = write_size;
-    new_kio.uio_seg.left_size = write_size;
-    unsigned long pg_index;
-    unsigned long offset;
-    unsigned long write_left_bytes;
-    int ret;
-
-    /*
-        pos 初始位置如何确定，当前是否存在lseek
-        默认pos  ,偏移位置为0
-    */
-    offset = (*ppos & (PAGE_SIZE -1)); /*页内偏移*/
-    pg_index = (*ppos) >> PAGE_SHIFT;     /*页标号*/
-
-    do{
-        /*
-            同构index 和 offset 确定好具体位置
-        */
-        write_left_bytes = PAGE_SIZE;
-        write_left_bytes = write_left_bytes - offset;
-        if (write_left_bytes > write_size){
-            write_left_bytes = write_size; /*truncate*/
-        }
-
-        /*
-            获取page_cache
-        */
-        page = get_cache_page(filp->f_dentry->file_node,pg_index, filp,IO_WRITE);
-        /*
-            file 和page  attach
-        */
-        ret = copy_user_data_to_kpage(&new_kio, page, offset, write_left_bytes);
-        if(ret > 0){
-            offset += ret;
-            pg_index += offset >> PAGE_SHIFT;
-            offset &= ~(PAGE_SIZE -1);
-            write_size -= ret;
+    if((uint64)*position >= node->file_size){
+        return 0;
+    }
+    if(count > node->file_size - (uint64)*position){
+        count = node->file_size - (uint64)*position;
+    }
+    while(done < count){
+        offset = (uint64)*position & (PAGE_SIZE - 1);
+        chunk = PAGE_SIZE - offset;
+        page = get_cache_page(node,(uint64)*position >> PAGE_SHIFT, filp, IO_READ);
+        if(page == NULL){
+            source = zero_page;
         }else{
+            source = get_virt_addr_by_page(page);
+        }
+       
+        if(chunk > count - done){
+            chunk = count - done;
+        }
+        uncopied_bytes = copy_to_user(buf + done, source + offset, chunk);
+        done += chunk - uncopied_bytes;
+        *position += chunk - uncopied_bytes;
+        if(uncopied_bytes){
+            return done ? (long)done : -EFAULT;
+        }
+    }
+    return done;
+}
+
+long tmpfs_write(struct file *filp, const char *buf, size_t count, long *position)
+{
+    xinode *node = filp->f_dentry->file_node;
+    size_t done = 0;
+    uint64 offset;
+    size_t chunk;
+    struct page_desc *page;
+    uint64 uncopied_bytes;
+    int error = -EFAULT;
+    if(*position < 0){
+        return -EINVAL;
+    }
+    if(!count){
+        return 0;
+    }
+    if((uint64)*position >= 0xffffffffUL){
+        return -EFBIG;
+    }
+    if(count > 0xffffffffUL - (uint64)*position){
+        count = 0xffffffffUL - (uint64)*position;
+    }
+    while(done < count){
+        offset = (uint64)*position & (PAGE_SIZE - 1);
+        chunk = PAGE_SIZE - offset;
+        page = get_cache_page(node,(uint64)*position >> PAGE_SHIFT, filp, IO_WRITE);
+
+        if(!page){
+            error = -ENOSPC;
             break;
         }
-
-    }while(write_size);
-
-    /**
-     * 更新文件位置和大小,当前只能向后写入，暂时不支持删除写操作
-     */
-    *ppos = ((long) pg_index << PAGE_SHIFT) + offset;
-    filp->f_dentry->file_node->file_size = *ppos;
-    return 0;
+        if(chunk > count - done){
+            chunk = count - done;
+        }
+        uncopied_bytes = copy_from_user(get_virt_addr_by_page(page) + offset,
+                                  buf + done, chunk);
+        done += chunk - uncopied_bytes;
+        *position += chunk - uncopied_bytes;
+        if(uncopied_bytes){
+            break;
+        }
+    }
+    if(done && (uint64)*position > node->file_size){
+        node->file_size = *position;
+    }
+    return done ? (long)done : error;
 }
 
+/*
+    面向内核缓冲区的读取入口，供 ELF 加载等路径使用，不做用户地址复制。
+    按页读取，未分配页按零填充；position 由调用方传入并按实际读取量推进。
+*/
+static long tmpfs_read_kernel(struct file *filp, char *buffer, size_t count,
+                              long *position)
+{
+    xinode *node = filp->f_dentry->file_node;
+    size_t done = 0;
+    uint64 offset;
+    size_t chunk;
+    struct page_desc *page;
 
+    if(*position < 0){
+        return -EINVAL;
+    }
+    if((uint64)*position >= node->file_size){
+        return 0;
+    }
+    if(count > node->file_size - (uint64)*position){
+        count = node->file_size - (uint64)*position;
+    }
+    while(done < count){
+        offset = (uint64)*position & (PAGE_SIZE - 1);
+        chunk = PAGE_SIZE - offset;
+        page = get_cache_page(node, (uint64)*position >> PAGE_SHIFT,filp, IO_READ);
+        if(chunk > count - done){
+            chunk = count - done;
+        }
+        if(page){
+            memcpy(buffer + done, get_virt_addr_by_page(page) + offset, chunk);
+        }
+        else{
+            memset(buffer + done, 0, chunk);
+        }
+        done += chunk;
+        *position += chunk;
+    }
+    return done;
+}
 
 xfile_ops_t tmpfs_file_ops = {
     .open       = tmpfs_open,
     .read       = tmpfs_read,
+    .read_kernel = tmpfs_read_kernel,
     .write      = tmpfs_write,
     .llseek     = generic_ram_file_llseek,
 
@@ -528,6 +468,9 @@ xinode_ops_t tmpfs_dir_fnode_ops = {
     .create     = tmpfs_create,
     .mkdir		= tmpfs_mkdir,
     .lookup		= tmpfs_lookup,
+    .unlink     = ramfs_unlink,
+    .rename     = ramfs_rename,
+    .rmdir      = ramfs_rmdir,
 
 };
 

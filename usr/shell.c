@@ -423,10 +423,6 @@ void parse_input_cmd(sh_desc_t *shell)
                 }
                 section_mark = 0;
             }
-            if (shell->parse_cmd.input_buf[i + 1] != '0')
-            {
-                i++;
-            }
         }
         else
         {

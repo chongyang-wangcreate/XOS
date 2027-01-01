@@ -15,6 +15,7 @@
 #include "printf.h"
 #include "fork.h"
 #include "stdlib.h"
+#include "error.h"
 
 #define HASH_TABLE_SIZE 128
 
@@ -521,4 +522,5 @@ void xos_shell_cmd_init()
     "exec [exec_path_name]", 
     "This command fork child process and replace\n");
 
+    shell_basic_commands_init();
 }

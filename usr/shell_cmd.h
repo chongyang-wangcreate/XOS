@@ -48,6 +48,7 @@ typedef struct ckey_hash_node {
 extern sh_desc_t *get_xos_shell();
 
 extern void xos_shell_cmd_init();
+extern void shell_basic_commands_init(void);
 
 extern u_dlist_t *get_shell_cmd_head();
 
